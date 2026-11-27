@@ -52,6 +52,7 @@ import type {
   DiscordGate,
   DownloadState,
   GlobalBackend,
+  SeasonDownloadMode,
 } from '../types'
 
 interface ActiveBuildCardProps {
@@ -111,6 +112,8 @@ interface ActiveBuildCardProps {
   launcherDetected?: boolean
   account: Account
   sourceKeys?: Set<string>
+  /** what the missing-season action can use: launcher, Discord, or Add Build */
+  downloadMode?: SeasonDownloadMode
   downloadSize?: number | null
   /** detected bytes in the installed build folder */
   diskSize?: number | null
@@ -343,6 +346,7 @@ export function ActiveBuildCard({
   launcherDetected = false,
   account,
   sourceKeys,
+  downloadMode,
   downloadSize,
   diskSize,
   installed,
@@ -450,7 +454,14 @@ export function ActiveBuildCard({
   )
   const signInTarget = isInstalled ? 'Play' : 'Download'
 
-  const hasDownloadSource = Boolean(artKeyFor(season) && sourceKeys?.has(artKeyFor(season)!))
+  const hasDownloadSource =
+    downloadMode === 'none'
+      ? false
+      : downloadMode === 'launcher' || downloadMode === 'discord'
+        ? true
+        : Boolean(artKeyFor(season) && sourceKeys?.has(artKeyFor(season)!))
+  const addExistingBuild = downloadMode === 'none' && !isInstalled
+  const discordDownload = downloadMode === 'discord' && !isInstalled
   const runtimeLabel = runtime?.label || autoGlobalBackend?.runtime?.label || 'companion launcher'
   const runtimeRequired = runtime?.required === true || autoGlobalBackend?.runtime?.required === true
   const runtimeReady = !runtimeRequired || runtime?.installed === true
@@ -464,6 +475,7 @@ export function ActiveBuildCard({
     discordGate &&
       discordGate.statusOnly !== true &&
       !runtimeRequired &&
+      !discordDownload &&
       onlineIsPlayable(playMode),
   )
   const discordSetupLocked = Boolean(
@@ -485,13 +497,14 @@ export function ActiveBuildCard({
       : null
   const downloadUnlocked =
     hasDownloadSource &&
-    runtimeReady &&
-    !requiresSignIn &&
-    !launcherSignInRequired &&
     !busy &&
     !archived &&
-    !discordSetupLocked &&
-    onlineIsPlayable(playMode)
+    (discordDownload ||
+      (runtimeReady &&
+        !requiresSignIn &&
+        !launcherSignInRequired &&
+        !discordSetupLocked &&
+        (downloadMode === 'launcher' || onlineIsPlayable(playMode))))
   // Every online season shows the Step 1/2/3 sequence until its real Fortnite
   // build is installed, including seasons an external launcher runs afterwards.
   const setupSequence = !archived && state === 'missing'
@@ -613,19 +626,33 @@ export function ActiveBuildCard({
           background: 'linear-gradient(120deg, #7c8cff, #4752c4)',
           glow: 'rgba(124,140,255,0.55)',
         }
-      : hasDownloadSource
-      ? {
-          label: `Download ${season.label}${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}`,
-          icon: Download,
-          background: 'linear-gradient(120deg, #34d399, #059669)',
-          glow: 'rgba(16,185,129,0.55)',
-        }
-      : {
-          label: 'No download available',
-          icon: Ban,
-          background: 'linear-gradient(120deg, #64748b, #334155)',
-          glow: 'rgba(100,116,139,0.45)',
-        },
+      : addExistingBuild
+        ? {
+            label: 'Add existing build',
+            icon: FolderPlus,
+            background: 'linear-gradient(120deg, #34d399, #059669)',
+            glow: 'rgba(16,185,129,0.55)',
+          }
+        : discordDownload
+          ? {
+              label: 'Get build in Discord',
+              icon: MessageCircle,
+              background: 'linear-gradient(120deg, #5865F2, #4752c4)',
+              glow: 'rgba(88,101,242,0.55)',
+            }
+          : hasDownloadSource
+            ? {
+                label: `Download ${season.label}${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}`,
+                icon: Download,
+                background: 'linear-gradient(120deg, #34d399, #059669)',
+                glow: 'rgba(16,185,129,0.55)',
+              }
+            : {
+                label: 'Add existing build',
+                icon: FolderPlus,
+                background: 'linear-gradient(120deg, #34d399, #059669)',
+                glow: 'rgba(16,185,129,0.55)',
+              },
     paused: {
       label:
         download?.percent != null
@@ -730,6 +757,20 @@ export function ActiveBuildCard({
           background: 'linear-gradient(120deg, #5865F2, #4752c4)',
           glow: 'rgba(88,101,242,0.55)',
         }
+    : addExistingBuild && state === 'missing'
+      ? {
+          label: 'Add existing build',
+          icon: FolderPlus,
+          background: 'linear-gradient(120deg, #34d399, #059669)',
+          glow: 'rgba(16,185,129,0.55)',
+        }
+    : discordDownload && state === 'missing'
+      ? {
+          label: 'Get build in Discord',
+          icon: MessageCircle,
+          background: 'linear-gradient(120deg, #5865F2, #4752c4)',
+          glow: 'rgba(88,101,242,0.55)',
+        }
     : requiresSignIn
       ? {
           label: `Sign in to ${signInTarget}`,
@@ -746,7 +787,12 @@ export function ActiveBuildCard({
     (!requiresSignIn &&
       !accountConnectRequired &&
       !discordSetupLocked &&
-      (busy || (state === 'missing' && !hasDownloadSource && !officialExternal && !externalHero)))
+      (busy ||
+        (state === 'missing' &&
+          !hasDownloadSource &&
+          !addExistingBuild &&
+          !officialExternal &&
+          !externalHero)))
 
   const PrimaryIcon = primary.icon
 
@@ -757,7 +803,9 @@ export function ActiveBuildCard({
       ? 'Complete Step 1 to unlock the season install.'
       : launcherSignInRequired && !requiresSignIn
       ? `Sign in to ${launcherSignInLabel} to unlock Download Season.`
-      : discordSetupEligible
+      : discordDownload
+        ? 'Download this build from its community Discord, then add the folder here.'
+        : discordSetupEligible
         ? requiresSignIn
           ? 'Step 2 — sign in to unlock the season install.'
           : `Step 2 — Install Season downloads ${season.label}, then Start opens it.`
@@ -777,9 +825,11 @@ export function ActiveBuildCard({
             : 'No download source is configured for this season yet.'
       : runtimeRequired && !runtime?.installed
         ? `Install ${runtimeLabel} first.`
-        : requiresSignIn
-          ? 'Sign in to unlock Download Season.'
-          : hasDownloadSource
+        : addExistingBuild
+          ? 'No launcher or Discord source is mapped for this season — add a build folder you downloaded elsewhere.'
+          : requiresSignIn
+              ? 'Sign in to unlock Download Season.'
+              : hasDownloadSource
       ? downloadSizeLabel
         ? `Not on this PC yet — ${downloadSizeLabel} download.`
         : 'Not on this PC yet — download it to play.'
@@ -1462,7 +1512,7 @@ export function ActiveBuildCard({
                           </button>
                         )}
 
-                        {requiresSignIn && (
+                        {requiresSignIn && !addExistingBuild && !discordDownload && (
                           <button
                             type="button"
                             onClick={(event) => {
@@ -1477,7 +1527,10 @@ export function ActiveBuildCard({
                           </button>
                         )}
 
-                        {launcherSignInRequired && !requiresSignIn && (
+                        {launcherSignInRequired &&
+                          !requiresSignIn &&
+                          !addExistingBuild &&
+                          !discordDownload && (
                           <button
                             type="button"
                             onClick={(event) => {
@@ -1515,7 +1568,20 @@ export function ActiveBuildCard({
                           </button>
                         )}
 
-                        {discordSetupLocked ? (
+                        {addExistingBuild && state === 'missing' ? (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              onAddBuild()
+                            }}
+                            title={`Add an existing ${season.label} build folder`}
+                            className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-emerald-400 to-emerald-600 px-4 py-3 text-[12.5px] font-semibold text-void shadow-[0_14px_34px_-14px_rgba(16,185,129,0.8)] transition-all duration-200 hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 active:scale-[0.99]"
+                          >
+                            <FolderPlus className="h-4 w-4" />
+                            <span>Add existing build</span>
+                          </button>
+                        ) : discordSetupLocked ? (
                           <button
                             type="button"
                             onClick={(event) => {
@@ -1541,9 +1607,11 @@ export function ActiveBuildCard({
                             disabled={!downloadUnlocked}
                             aria-disabled={!downloadUnlocked}
                             title={
-                              discordSetupLocked
+                              discordDownload
+                                ? 'Open the community Discord and download this season build there.'
+                                : discordSetupLocked
                                 ? `Join and verify ${discordGate?.label || 'the community Discord'} first.`
-                                : !onlineIsPlayable(playMode)
+                                : downloadMode !== 'launcher' && !onlineIsPlayable(playMode)
                                 ? 'Download unlocks when this season has a real online launcher or live server.'
                                 : !hasDownloadSource
                                 ? 'No download source is available for this season.'
@@ -1562,12 +1630,18 @@ export function ActiveBuildCard({
                                 : 'cursor-not-allowed border border-white/10 bg-white/[0.04] text-fog/55',
                             )}
                           >
-                            <Download className="h-4 w-4" />
+                            {discordDownload ? (
+                              <MessageCircle className="h-4 w-4" />
+                            ) : (
+                              <Download className="h-4 w-4" />
+                            )}
                             <span>
-                              {discordSetupEligible || (runtimeRequired && runtimeReady)
-                                ? 'Install Season'
-                                : 'Download Season'}
-                              {downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}
+                              {discordDownload
+                                ? 'Get build in Discord'
+                                : discordSetupEligible || (runtimeRequired && runtimeReady)
+                                  ? 'Install Season'
+                                  : 'Download Season'}
+                              {!discordDownload && downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}
                             </span>
                           </button>
                         )}
@@ -1654,11 +1728,19 @@ export function ActiveBuildCard({
                           onConnectAccount?.()
                           return
                         }
-                        if (requiresSignIn) {
+                        if (requiresSignIn && !addExistingBuild && !discordDownload) {
                           onSignIn?.()
                           return
                         }
                         if (primaryDisabled) return
+                        if (addExistingBuild) {
+                          onAddBuild()
+                          return
+                        }
+                        if (discordDownload && onInstallSeason) {
+                          onInstallSeason()
+                          return
+                        }
                         // A folder holding another build cannot launch: the
                         // primary action repairs it instead of playing.
                         if (versionMismatch && onReinstallSeason) {
@@ -1674,7 +1756,11 @@ export function ActiveBuildCard({
                         onPrimary()
                       }}
                       disabled={primaryDisabled}
-                      aria-disabled={requiresSignIn || accountConnectRequired || primaryDisabled}
+                      aria-disabled={
+                        (requiresSignIn && !addExistingBuild && !discordDownload) ||
+                        accountConnectRequired ||
+                        primaryDisabled
+                      }
                       title={
                         versionMismatch
                           ? `This folder holds Fortnite ${installedVersion || 'another build'}; reinstall ${build.version} to play online`

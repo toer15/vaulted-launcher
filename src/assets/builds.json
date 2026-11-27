@@ -1,6 +1,6 @@
 {
   "_format": "Every season card is self-contained. id/title/chapter/season identify it; buildVersion and sizeGB drive the labels; downloadUrl is the one-click archive; providerBuild identifies the live build Era verifies and repairs to; runtimeProfile picks the bundled runtime; defaultInstallDir resolves to {AppDefaultBuildsDir}\\{id}. Legacy url/version/sizeBytes are kept for older launchers.",
-  "updatedAt": "2026-11-16T13:37:27.706Z",
+  "updatedAt": "2026-11-26T23:29:33.361Z",
   "seasons": {
     "ch1-s1": {
       "id": "ch1-s1",
@@ -24,7 +24,19 @@
           "url": "https://builds.cbn.lol/"
         }
       ],
-      "sizeBytes": 6591289197
+      "sizeBytes": 6591289197,
+      "onlineProvider": {
+        "id": "era-official",
+        "name": "Project Era",
+        "label": "Era"
+      },
+      "onlineProviders": [
+        {
+          "id": "era-official",
+          "name": "Project Era",
+          "label": "Era"
+        }
+      ]
     },
     "ch1-s2": {
       "id": "ch1-s2",
@@ -32,7 +44,7 @@
       "chapter": 1,
       "season": 2,
       "buildVersion": "1.11",
-      "sizeGB": 6.98,
+      "sizeGB": 20.3,
       "downloadUrl": "https://archive.org/download/fn-v2-archive/builds%2F1.11-Cert-CL-3807424.7z",
       "runtimeProfile": "legacy",
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s2",
@@ -48,7 +60,7 @@
           "url": "https://builds.cbn.lol/"
         }
       ],
-      "sizeBytes": 6976364737,
+      "sizeBytes": 20263172335,
       "onlineProvider": {
         "id": "hestia-official",
         "name": "Project Hestia",
@@ -291,7 +303,19 @@
           "url": "https://builds.cbn.lol/"
         }
       ],
-      "sizeBytes": 23706379837
+      "sizeBytes": 23706379837,
+      "onlineProvider": {
+        "id": "era-official",
+        "name": "Project Era",
+        "label": "Era"
+      },
+      "onlineProviders": [
+        {
+          "id": "era-official",
+          "name": "Project Era",
+          "label": "Era"
+        }
+      ]
     },
     "ch1-s9": {
       "id": "ch1-s9",
@@ -315,7 +339,19 @@
           "url": "https://builds.cbn.lol/"
         }
       ],
-      "sizeBytes": 18553831172
+      "sizeBytes": 18553831172,
+      "onlineProvider": {
+        "id": "era-official",
+        "name": "Project Era",
+        "label": "Era"
+      },
+      "onlineProviders": [
+        {
+          "id": "era-official",
+          "name": "Project Era",
+          "label": "Era"
+        }
+      ]
     },
     "ch1-s10": {
       "id": "ch1-s10",

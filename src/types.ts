@@ -147,6 +147,13 @@ export interface GlobalBackend extends OnlineProviderConfig {
   global: boolean
   /** discover additional live seasons from the provider account at runtime */
   dynamicSeasons?: boolean
+  /** Projects that host one season at a time publish their current season. */
+  liveSeason?: {
+    path: string
+    equals?: string | number
+    seasonPrefix?: string
+    label?: string
+  }
   supportedSeasons: string[]
   /** refreshed by the main-process health poll */
   live?: ProviderLiveStatus
@@ -217,6 +224,13 @@ export type LaunchPhase = 'idle' | 'launching' | 'running' | 'error'
 
 /** What the active card's primary button should do right now. */
 export type BuildState = 'missing' | 'downloading' | 'paused' | 'ready' | 'launching' | 'running' | 'error'
+
+/**
+ * How a missing season can be obtained. `launcher` hands off to the provider's
+ * launcher, `discord` opens its community download, and `none` means the player
+ * has to add a build folder they obtained elsewhere.
+ */
+export type SeasonDownloadMode = 'launcher' | 'discord' | 'none'
 
 export interface DownloadState {
   /** null while the server hasn't reported a content-length */

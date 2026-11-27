@@ -303,7 +303,8 @@ assert.match(
 
 // --- 7b. Discord seasons are linked end to end, with no verify screen ------
 // Start must never be gated on a Discord verification; Download must hand the
-// season to its wired launcher, never fetch a client archive in VAULTED.
+// season to its wired launcher, and a Discord-only season must open its
+// community. VAULTED must never fetch a client archive.
 const launchSource = read('src/App.tsx')
 const mainSource = read('electron/main.cjs')
 const builds = JSON.parse(read('src/assets/builds.json'))
@@ -318,15 +319,15 @@ assert.match(
   /const handleInstallSeason = useCallback\(\(\) => \{[\s\S]{0,4000}?requestDownload\(build, \{ explicit: true, providerId \}\)/,
   'Download must hand off to the wired launcher, never fetch an archive',
 )
-assert.equal(
-  /handleInstallSeason[\s\S]{0,400}openDiscordInvite/.test(launchSource),
-  false,
-  'Install Season must never open Discord instead of downloading',
+assert.match(
+  launchSource,
+  /handleInstallSeason[\s\S]{0,3000}openDiscordInvite/,
+  'a Discord-only season must open its community download path',
 )
 assert.equal(
   /if \(gate\) \{[\s\S]{0,600}openDiscordInvite/.test(launchSource),
   false,
-  'a missing community launcher must never open a browser tab',
+  'a missing community launcher must not fall through to a generic browser tab',
 )
 const ch1s3Entry = builds.seasons['ch1-s3']
 assert.equal(

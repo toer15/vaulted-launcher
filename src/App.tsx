@@ -63,6 +63,7 @@ import {
   sameBuildVersion,
   scanInstalledBuilds,
   scanLauncherAccounts,
+  scanLauncherLibraryBuilds,
   syncProviderBuild,
   subscribeBuildExit,
   subscribeCommunityBuildLinked,
@@ -145,6 +146,7 @@ import type {
   ProviderAuthStatus,
   ProviderBuild,
   ProviderLiveStatus,
+  SeasonDownloadMode,
   SeasonInfo,
   ToastMessage,
 } from './types'
@@ -1028,6 +1030,54 @@ export default function App() {
         })()
       : null
 
+  /**
+   * Whether this provider can install this exact card. A rotating project
+   * publishes only its current season; if that season is unknown or different,
+   * opening its launcher would download the wrong build. Never treat a
+   * provider's historical season list as a download promise.
+   */
+  const providerSupportsBuild = useCallback(
+    (provider: GlobalBackend, build: Build): boolean => {
+      const key = artKeyFor(build.season) ?? build.id
+      if (!key || !provider.supportedSeasons.includes(key)) return false
+      if (provider.liveSeason && provider.live?.liveSeasonId !== key) return false
+      return true
+    },
+    [],
+  )
+
+  /**
+   * What the missing-season button can actually do. A provider with a launcher
+   * owns the download; a Discord-only provider opens its community; anything
+   * else has no source and must use Add Build.
+   */
+  const downloadModeForBuild = useCallback(
+    (build: Build): SeasonDownloadMode => {
+      const providerIds = new Set(
+        [build.onlineProvider?.id, ...(build.onlineProviders ?? []).map((provider) => provider.id)]
+          .filter((id): id is string => Boolean(id)),
+      )
+      const gateIds = new Set((build.discordGates ?? []).map((gate) => gate.providerId))
+      for (const id of providerIds) {
+        const provider = seasonProviders.find((entry) => entry.id === id)
+        if (!provider) {
+          if (gateIds.has(id)) return 'discord'
+          continue
+        }
+        if (!providerSupportsBuild(provider, build)) continue
+        if (provider.directLaunch !== true && (provider.runtime || provider.launcher)) {
+          return 'launcher'
+        }
+        if (provider.discordGate || gateIds.has(id)) return 'discord'
+      }
+      return 'none'
+    },
+    [providerSupportsBuild, seasonProviders],
+  )
+  const activeDownloadMode: SeasonDownloadMode = activeBuild
+    ? downloadModeForBuild(activeBuild)
+    : 'none'
+
   // One selected external provider owns the whole companion flow. This must be
   // the provider autoGlobalBackend chose, not an arbitrary catalog match for the
   // season: several seasons have more than one Discord community and each has
@@ -1038,8 +1088,14 @@ export default function App() {
     }
     const buildProviderId = activeBuild?.onlineProvider?.id ?? null
     if (!buildProviderId) return null
-    return providerCatalog.find((provider) => provider.id === buildProviderId) ?? null
-  }, [activeBuild?.onlineProvider?.id, autoGlobalBackend, providerCatalog])
+    const matched = seasonProviders.find((provider) => provider.id === buildProviderId) ?? null
+    return matched && activeBuild && providerSupportsBuild(matched, activeBuild) ? matched : null
+  }, [
+    activeBuild,
+    autoGlobalBackend,
+    providerSupportsBuild,
+    seasonProviders,
+  ])
   const activeCompanionProviderId = activeCompanionProvider?.id ?? null
 
   const activeRuntime = useMemo(() => {
@@ -2261,6 +2317,31 @@ export default function App() {
     [saveProfilesState, seasonManifest],
   )
 
+  // A season downloaded directly in a companion launcher is a real install,
+  // even when VAULTED did not create the folder. Merge each launcher's verified
+  // library on startup, then refresh when VAULTED regains focus after the
+  // player downloads a season in that launcher. Play appears without forcing a
+  // VAULTED restart and without trusting a stale or half-written entry.
+  useEffect(() => {
+    if (!native) return
+    let cancelled = false
+    const syncLauncherLibraries = () => {
+      void scanLauncherLibraryBuilds().then((folders) => {
+        if (cancelled || folders.length === 0) return
+        applyDetectedFolders(folders)
+      })
+    }
+    syncLauncherLibraries()
+    const onFocus = () => {
+      if (!document.hidden) syncLauncherLibraries()
+    }
+    window.addEventListener('focus', onFocus)
+    return () => {
+      cancelled = true
+      window.removeEventListener('focus', onFocus)
+    }
+  }, [applyDetectedFolders, native])
+
   const scanExistingBuilds = useCallback(
     async (options: { quiet?: boolean; rootOverride?: string } = {}) => {
       if (!native) {
@@ -2709,6 +2790,17 @@ export default function App() {
     ) => {
       const key = artKeyFor(build.season) ?? build.id
       const source = seasonManifest[key]
+      const provider = seasonProviders.find((entry) => entry.id === providerId)
+      if (!provider || !providerSupportsBuild(provider, build)) {
+        setDialogOpen(true)
+        pushToast({
+          tone: 'info',
+          title: 'Add an existing build',
+          description: `${provider?.label || 'This launcher'} does not currently offer ${build.season.label}. Pick a build folder you downloaded elsewhere.`,
+          ttlMs: 20_000,
+        })
+        return
+      }
       if (!window.arc?.launcherInstall) {
         pushToast({
           tone: 'error',
@@ -2748,6 +2840,34 @@ export default function App() {
           sizeBytes: source?.sizeBytes,
         })
         if (result.executable) {
+          // A launcher can ignore the selected season and download its own
+          // current build. Never adopt that folder as this card: check the real
+          // client version before marking the season installed.
+          const expectedVersion = source?.buildVersion || build.version
+          let detectedVersion = ''
+          if (typeof window.arc?.detectBuildVersion === 'function') {
+            try {
+              detectedVersion = String(
+                (await window.arc.detectBuildVersion(result.folder))?.version || '',
+              )
+            } catch {
+              detectedVersion = ''
+            }
+          }
+          if (
+            detectedVersion &&
+            expectedVersion &&
+            !sameBuildVersion(detectedVersion, expectedVersion)
+          ) {
+            setLaunchStage(null)
+            pushToast({
+              tone: 'error',
+              title: 'Wrong build downloaded',
+              description: `${result.label} installed Fortnite ${detectedVersion}, but ${build.season.label} needs ${expectedVersion}. Nothing was linked; add the correct build folder with Add existing build.`,
+              ttlMs: 30_000,
+            })
+            return
+          }
           const parsed = buildFromPath(result.folder, build.id)
           const downloaded: Build = {
             ...build,
@@ -2805,8 +2925,7 @@ export default function App() {
           return next
         })
       }
-    },
-    [pushToast, rememberInstalledBuild, seasonManifest],
+      }, [providerSupportsBuild, pushToast, rememberInstalledBuild, seasonManifest, seasonProviders],
   )
 
   const requestDownload = useCallback(
@@ -2891,6 +3010,16 @@ export default function App() {
   const handleInstallSeason = useCallback(() => {
     const build = activeBuild
     if (!build) return
+    if (activeDownloadMode === 'none') {
+      setDialogOpen(true)
+      pushToast({
+        tone: 'info',
+        title: 'Add an existing build',
+        description: `${build.season.label} has no launcher currently offering this exact build. Pick a folder you downloaded elsewhere.`,
+        ttlMs: 20_000,
+      })
+      return
+    }
     const providerId = activeCompanionProvider?.id || build.onlineProvider?.id || ''
     const provider =
       activeCompanionProvider ??
@@ -2901,10 +3030,44 @@ export default function App() {
     // sign in to and are not launcher downloads.
     const hasLauncher = Boolean(provider) && provider?.directLaunch !== true
     if (!providerId || !provider || !hasLauncher) {
+      // Discord-only providers have no launcher window. Their community is the
+      // download path, so open exactly that invite instead of a dead button.
+      const gate =
+        provider?.discordGate ??
+        build.discordGates?.find((entry) => entry.providerId === providerId) ??
+        build.discordGates?.[0] ??
+        null
+      if (gate?.inviteUrl && window.arc?.openDiscordInvite) {
+        void window.arc
+          .openDiscordInvite(gate.inviteUrl)
+          .then((result) => {
+            if (!result?.opened) throw new Error('Discord did not open.')
+            pushToast({
+              tone: 'info',
+              title: `${gate.label || 'Community Discord'} opened`,
+              description: `Download ${build.season.label} from that community, then use Add Build to link the folder.`,
+              ttlMs: 30_000,
+            })
+          })
+          .catch((error: unknown) => {
+            pushToast({
+              tone: 'error',
+              title: 'Discord could not open',
+              description: nativeMessage(
+                error instanceof Error ? error.message : 'Open the community Discord manually.',
+              ),
+            })
+          })
+        return
+      }
+      // No launcher and no Discord source: the only real path is a build folder
+      // the player already has. Open Add Build instead of pretending to download.
+      setDialogOpen(true)
       pushToast({
-        tone: 'error',
-        title: 'No launcher for this season',
-        description: `${build.season.label} has no wired launcher. VAULTED no longer downloads season archives.`,
+        tone: 'info',
+        title: 'Add an existing build',
+        description: `${build.season.label} has no launcher or Discord source. Pick the build folder you downloaded elsewhere.`,
+        ttlMs: 20_000,
       })
       return
     }
@@ -2935,7 +3098,14 @@ export default function App() {
         requestDownload(build, { explicit: true, providerId })
       }
     })()
-  }, [activeBuild, activeCompanionProvider, providerCatalog, pushToast, requestDownload])
+  }, [
+    activeBuild,
+    activeCompanionProvider,
+    activeDownloadMode,
+    providerCatalog,
+    pushToast,
+    requestDownload,
+  ])
 
   /** Open the launcher account popup from the card's Sign in button. */
   const openLauncherSignIn = useCallback(() => {
@@ -3187,6 +3357,16 @@ export default function App() {
   const handleReinstallSeason = useCallback(() => {
     const build = activeBuild
     if (!build) return
+    if (downloadModeForBuild(build) !== 'launcher') {
+      setDialogOpen(true)
+      pushToast({
+        tone: 'info',
+        title: 'Add an existing build',
+        description: `${build.season.label} has no launcher currently offering this exact build. Pick a folder you downloaded elsewhere.`,
+        ttlMs: 20_000,
+      })
+      return
+    }
     const providerId = build.onlineProvider?.id || ''
     const provider = providerCatalog.find((entry) => entry.id === providerId) ?? null
     const hasLauncher = Boolean(provider) && provider?.directLaunch !== true
@@ -3199,7 +3379,7 @@ export default function App() {
       return
     }
     void beginLauncherInstall(build, providerId)
-  }, [activeBuild, beginLauncherInstall, providerCatalog, pushToast])
+  }, [activeBuild, beginLauncherInstall, downloadModeForBuild, providerCatalog, pushToast])
 
   /**
    * Retrac owns its signed Alea client and launcher. Every Retrac handoff,
@@ -3225,6 +3405,22 @@ export default function App() {
         })
         return
       }
+      // Retrac can own a folder named for this season that still contains a
+      // different client. Check the real version before seeding its library.
+      const actualVersion = await detectInstalledVersion(build)
+      if (actualVersion && !sameBuildVersion(actualVersion, build.version)) {
+        const message = `This folder holds Fortnite ${actualVersion}, but ${build.season.label} needs ${build.version}. Reinstall the season or choose the correct build folder before playing.`
+        setPhase('error')
+        setLaunchStage(null)
+        setLaunchFailure({ id: build.id, message })
+        pushToast({
+          tone: 'error',
+          title: 'Wrong build in this folder',
+          description: message,
+          ttlMs: 30_000,
+        })
+        return
+      }
       setPhase('launching')
       setLaunchStage('Opening Retrac 14.60…')
       try {
@@ -3234,6 +3430,28 @@ export default function App() {
             : undefined
         const result = await window.arc?.openProviderLauncher?.('retrac-official', launchOptions)
         if (!result?.opened) throw new Error(result?.error || 'Retrac could not be opened.')
+        if (result.tracked && result.pid) {
+          // Retrac is a tracked companion like every other external launcher.
+          // Registering the process is what makes Stop close its whole tree and
+          // what lets the game-started event move this card out of Starting…
+          externalLauncherRef.current = {
+            providerId: 'retrac-official',
+            buildId: build.id,
+            pid: result.pid,
+          }
+          setExternalLauncher(externalLauncherRef.current)
+          setHostedLobby(null)
+          setLaunchFailure((current) => (current?.id === build.id ? null : current))
+          shop.sets.recordLaunch(build.id)
+          // Only the observed Fortnite process flips the card to Running. The
+          // game-start event uses the tracked launcher registered above, so
+          // the card can still be stopped as soon as the client appears.
+          setPhase('launching')
+          setLaunchStage(`Starting Retrac ${build.version}…`)
+        } else {
+          setPhase('idle')
+          setLaunchStage(null)
+        }
         pushToast({
           tone: 'info',
           title: result.tracked ? 'Retrac is launching 14.60' : 'Retrac 14.60 opened',
@@ -3243,8 +3461,6 @@ export default function App() {
               ? 'Sign in to Retrac and press Play there. Retrac owns its Alea client and matchmaking.'
               : 'Install Retrac’s official launcher, sign in, and press Play there.',
         })
-        setPhase('idle')
-        setLaunchStage(null)
       } catch (error) {
         setPhase('error')
         setLaunchStage(null)
@@ -3255,7 +3471,7 @@ export default function App() {
         })
       }
     },
-    [activeRuntime, installed, pushToast, requestDownload],
+    [activeRuntime, detectInstalledVersion, installed, pushToast, requestDownload, shop.sets],
   )
 
   /** Show the generic account prompt and remember the Play that should resume. */
@@ -3329,6 +3545,24 @@ export default function App() {
         fallback?: boolean
       },
     ): Promise<boolean> => {
+      // A launcher may have a folder named for this season that actually holds
+      // another build. Verify the client before opening anything: Play must
+      // never hand the wrong season to a live backend.
+      const actualVersion = await detectInstalledVersion(build)
+      if (actualVersion && !sameBuildVersion(actualVersion, build.version)) {
+        const message = `This folder holds Fortnite ${actualVersion}, but ${build.season.label} needs ${build.version}. Reinstall the season or choose the correct build folder before playing.`
+        setPhase('error')
+        setLaunchStage(null)
+        setLaunchFailure({ id: build.id, message })
+        pushToast({
+          tone: 'error',
+          title: 'Wrong build in this folder',
+          description: message,
+          ttlMs: 30_000,
+        })
+        return false
+      }
+
       // External communities own their sign-in, anticheat and season handoff.
       // Open their documented entry point instead of pretending VAULTED can
       // inject into a backend that does not ship a compatible runtime.
@@ -3724,6 +3958,7 @@ export default function App() {
       }
     },
     [
+      detectInstalledVersion,
       installed,
       launchAttempts,
       openAccountPrompt,
@@ -5763,6 +5998,7 @@ export default function App() {
                 launcherDetected={activeLauncher?.installed === true}
                 account={account}
                 sourceKeys={sourceKeys}
+                downloadMode={activeDownloadMode}
                 downloadSize={activeDownloadSize}
                 diskSize={activeBuild ? diskSizes[activeBuild.path] ?? null : null}
                 installed={installed}

@@ -474,24 +474,35 @@ async function playOmen({ page, folder, build }) {
 
 /* --------------------------------------------------------------- Hestia --- */
 
-async function playHestia({ page, folder }) {
+async function playHestia({ page, folder, build }) {
   await waitForPageValue(
     page,
     `String((document.body && document.body.innerText) || '').trim().length > 0`,
     10_000,
   )
+  const versionKey = build?.version ? `windows-${build.version}` : ''
   const expression = `(async () => {
     const folder = ${JSON.stringify(folder)};
+    const versionKey = ${JSON.stringify(versionKey)};
     const key = 'hestia.installs';
-    const currentKey = 'windows-1.11';
     let installs = {};
     try { installs = JSON.parse(localStorage.getItem(key) || '{}') || {}; } catch {}
+    const normalize = (value) => String(value || '')
+      .split('/').join(String.fromCharCode(92))
+      .replace(/\\\\+$/, '')
+      .toLowerCase();
     const text = String(document.body && document.body.innerText || '');
     const signedOut = /sign in|log in|login|continue with discord|authorize/i.test(text) &&
       !/sign out|log out|logout/i.test(text);
     if (signedOut) return JSON.stringify({ status: 'needs-sign-in', detail: 'hestia-session' });
+    // Hestia stores installs under the build key (for example windows-1.11).
+    // Follow the exact key that already points at this folder instead of
+    // assuming the launcher's current season key.
+    const currentKey = Object.keys(installs).find((candidate) =>
+      normalize(installs[candidate] && installs[candidate].path) === normalize(folder)
+    ) || versionKey || 'windows-1.11';
     const current = installs[currentKey];
-    const same = current && String(current.path || '').toLowerCase() === folder.toLowerCase();
+    const same = current && normalize(current.path) === normalize(folder);
     if (!same) {
       const marker = sessionStorage.getItem('vaulted-hestia-folder');
       if (marker !== folder) {
@@ -751,25 +762,68 @@ function bodyLooksSignedOut() {
   })()`
 }
 
-async function playGeneric({ page }) {
+async function playGeneric({ page, folder, build }) {
   const state = await evaluate(page, bodyLooksSignedOut())
   if (state?.signedOut) return { status: 'needs-sign-in', detail: 'generic-session' }
+  const version = String(build?.version || '').trim()
+  const builds = [
+    version,
+    version ? `Fortnite ${version}` : '',
+    build?.manifestVersion || '',
+    KNOWN_BUILD_NAMES[version] || '',
+    path.basename(path.resolve(folder)),
+  ].filter(Boolean)
   const clicked = await evaluate(
     page,
     `(() => {
-      const candidates = Array.from(document.querySelectorAll('button, [role="button"], a'));
-      const target = candidates.find((node) => {
-        const label = String(node.textContent || node.getAttribute('aria-label') || '').trim();
-        return /^(?:play|launch|start)(?:\\b|\\s)/i.test(label) && !node.disabled;
-      });
-      if (!target) return JSON.stringify({ clicked: false });
-      target.click();
-      return JSON.stringify({ clicked: true, label: String(target.textContent || '').trim() });
+      const wants = ${JSON.stringify(builds)}.map((value) => String(value).toLowerCase());
+      if (wants.length === 0) return JSON.stringify({ clicked: false, reason: 'no-build-label' });
+      const normalize = (value) => String(value || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+      const visible = (node) => {
+        const rect = node.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && node.offsetParent !== null;
+      };
+      const isPlay = (node) => {
+        if (node.disabled) return false;
+        const label = normalize(node.textContent || node.getAttribute('aria-label') || '');
+        return /^(?:play|launch|start)(?:\\b|\\s)/i.test(label);
+      };
+      const buttons = Array.from(document.querySelectorAll('button, [role="button"], a'))
+        .filter((node) => isPlay(node) && visible(node));
+      const containsWanted = (value) => {
+        const text = normalize(value);
+        return wants.some((want) => want && text.includes(want));
+      };
+      // Click only a Play control whose own card names the exact build. A
+      // generic first Play would silently start whichever season the launcher
+      // happened to select last.
+      for (const button of buttons) {
+        if (containsWanted(button.textContent || button.getAttribute('aria-label') || '')) {
+          button.click();
+          return JSON.stringify({ clicked: true, label: normalize(button.textContent || '') });
+        }
+        let card = button.parentElement;
+        for (let depth = 0; card && depth < 8; depth += 1) {
+          const text = normalize(card.innerText || card.textContent || '');
+          const controls = Array.from(
+            card.querySelectorAll('button, [role="button"], a')
+          ).filter((node) => isPlay(node) && visible(node));
+          // The card must be small enough to be one build and contain exactly
+          // one launch control. This rejects a page-wide Play button.
+          if (text.length <= 900 && controls.length === 1 && containsWanted(text)) {
+            button.click();
+            return JSON.stringify({ clicked: true, label: normalize(button.textContent || '') });
+          }
+          if (text.length > 900) break;
+          card = card.parentElement;
+        }
+      }
+      return JSON.stringify({ clicked: false, reason: 'exact-build-not-found' });
     })()`,
   )
   return clicked?.clicked
-    ? { status: 'clicked', detail: clicked.label || 'generic-play' }
-    : { status: 'unsupported', detail: 'generic-play-button' }
+    ? { status: 'clicked', detail: clicked.label || 'generic-exact-play' }
+    : { status: 'unsupported', detail: clicked?.reason || 'generic-play-button' }
 }
 
 /* ------------------------------------------------- native folder picker --- */
@@ -948,6 +1002,8 @@ async function playCompanionBuild(options = {}) {
     if (adapter === 'omen') return await playOmen(context)
     if (adapter === 'hestia') return await playHestia(context)
     if (adapter === 'retrac') return await playRetrac(context)
+    // Every launcher without a dedicated API still gets the exact folder and
+    // version. Its Play is clicked only when its own card names that build.
     return await playGeneric(context)
   } catch (error) {
     return {

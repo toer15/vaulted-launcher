@@ -90,6 +90,7 @@ contextBridge.exposeInMainWorld('arc', {
   getPublicAddress: () => ipcRenderer.invoke('arc:get-public-address'),
   setPublicAddress: (value) => ipcRenderer.invoke('arc:set-public-address', value),
   scanBuilds: (roots) => ipcRenderer.invoke('arc:scan-builds', roots),
+  scanLauncherBuilds: () => ipcRenderer.invoke('arc:scan-launcher-builds'),
   checkUpdates: () => ipcRenderer.invoke('arc:check-updates'),
   downloadUpdate: () => ipcRenderer.invoke('arc:download-update'),
   installUpdate: () => ipcRenderer.invoke('arc:install-update'),

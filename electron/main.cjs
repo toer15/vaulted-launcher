@@ -68,8 +68,10 @@ const { inviteCode, verifyDiscordCommunity } = require('./discordGate.cjs')
 const { startHiddenWindowWatcher } = require('./hiddenWindows.cjs')
 const {
   allocateLauncherDebugPort,
+  evaluateOnPage,
   launcherBridgeEnv,
   linkBuildIntoLauncher,
+  waitForLauncherPage,
 } = require('./communityBridge.cjs')
 const {
   GAME_POLL_MS,
@@ -86,6 +88,7 @@ const {
   readLauncherSession,
   readLauncherSessionOnPage,
 } = require('./launcherSession.cjs')
+const { scanLauncherBuilds } = require('./launcherLibraries.cjs')
 const rangeDownload = require('./rangeDownloader.cjs')
 const {
   ensureProviderRuntime,
@@ -3381,6 +3384,134 @@ async function startCompanionLauncher(providerId, launchOptions = {}) {
  * this PC through the same installerSafety + Defender gate; VAULTED never
  * invents a download URL for it.
  */
+const HESTIA_BUILDS_BASE_URL = 'https://content-delivery-network.ogfn.org'
+
+/**
+ * Hestia exposes its own installer through its WebView. Its home banner only
+ * offers the project's current build, so opening the window and relying on the
+ * default is not enough: the launcher can silently download a different season.
+ * Ask Hestia to install the exact build VAULTED's card selected into the season
+ * folder instead. This uses Hestia's own signed install path; VAULTED never
+ * fetches the build itself.
+ */
+function hestiaInstallExpression(folder, buildName) {
+  return `(async () => {
+    const invoke = window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke;
+    if (typeof invoke !== 'function') {
+      return JSON.stringify({ ok: false, reason: 'bridge-not-ready' });
+    }
+    let available = [];
+    try {
+      const listing = await invoke('fetch_builds', {
+        baseUrl: ${JSON.stringify(HESTIA_BUILDS_BASE_URL)},
+      });
+      available = Array.isArray(listing && listing.builds)
+        ? listing.builds.map((build) => String(build && build.name || '')).filter(Boolean)
+        : [];
+    } catch (error) {
+      return JSON.stringify({
+        ok: false,
+        reason: 'build-list-failed',
+        error: String(error && error.message || error),
+      });
+    }
+    if (!available.includes(${JSON.stringify(buildName)})) {
+      return JSON.stringify({ ok: false, reason: 'build-not-offered', available });
+    }
+    window.__vaultedHestiaInstall = { state: 'starting' };
+    try {
+      // Do not await the install: a season is 17-20 GB and this command resolves
+      // only after the launcher's job has run. The folder watcher reports bytes.
+      const started = invoke('install_build', {
+        baseUrl: ${JSON.stringify(HESTIA_BUILDS_BASE_URL)},
+        build: ${JSON.stringify(buildName)},
+        destDir: ${JSON.stringify(folder)},
+        verify: false,
+      });
+      Promise.resolve(started)
+        .then(() => { window.__vaultedHestiaInstall = { state: 'accepted' }; })
+        .catch((error) => {
+          window.__vaultedHestiaInstall = {
+            state: 'error',
+            error: String(error && error.message || error),
+          };
+        });
+      return JSON.stringify({ ok: true, build: ${JSON.stringify(buildName)}, available });
+    } catch (error) {
+      return JSON.stringify({
+        ok: false,
+        reason: 'install-start-failed',
+        error: String(error && error.message || error),
+      });
+    }
+  })()`
+}
+
+async function startHestiaExactInstall({ port, folder, version }) {
+  const requested = String(version || '').trim()
+  if (!/^\d{1,2}\.\d{1,2}$/.test(requested)) {
+    return { ok: false, error: 'Hestia needs the season build version before it can download.' }
+  }
+  if (!port || !folder) {
+    return { ok: false, error: 'Hestia did not expose its local installer bridge.' }
+  }
+  const buildName = `windows-${requested}`
+  const page = await waitForLauncherPage(port, 20_000)
+  if (!page) {
+    return { ok: false, error: 'Hestia did not finish starting.' }
+  }
+  const deadline = Date.now() + 20_000
+  let last = { ok: false, error: 'Hestia did not accept the build request.' }
+  while (Date.now() < deadline) {
+    let raw
+    try {
+      raw = await evaluateOnPage(page.webSocketDebuggerUrl, hestiaInstallExpression(folder, buildName))
+    } catch (error) {
+      last = { ok: false, error: String(error && error.message || error) }
+      await delay(500)
+      continue
+    }
+    let parsed = null
+    try {
+      parsed = typeof raw === 'string' ? JSON.parse(raw) : raw
+    } catch {
+      parsed = null
+    }
+    if (parsed && parsed.ok) {
+      // Catch a command that was accepted by JS and then rejected by Hestia's
+      // Rust side before VAULTED starts waiting on an empty folder.
+      await delay(1_200)
+      let state = null
+      try {
+        const stateRaw = await evaluateOnPage(
+          page.webSocketDebuggerUrl,
+          `JSON.stringify(window.__vaultedHestiaInstall || null)`,
+        )
+        state = typeof stateRaw === 'string' ? JSON.parse(stateRaw) : stateRaw
+      } catch {
+        /* the install is already running; the folder watcher still owns it */
+      }
+      if (state && state.error) {
+        return { ok: false, error: `Hestia could not start the download: ${state.error}` }
+      }
+      return parsed
+    }
+    if (parsed && parsed.reason && parsed.reason !== 'bridge-not-ready') {
+      if (parsed.reason === 'build-not-offered') {
+        const offered = Array.isArray(parsed.available) ? parsed.available.join(', ') : ''
+        return {
+          ok: false,
+          error: `Hestia does not offer Fortnite ${requested} right now${offered ? ` (available: ${offered})` : ''}.`,
+        }
+      }
+      last = { ok: false, error: parsed.error || 'Hestia could not start the build download.' }
+      if (parsed.reason === 'build-list-failed' || parsed.reason === 'install-start-failed') break
+    }
+    await delay(500)
+  }
+  return last
+}
+
 async function startCompanionDownload(providerId, folder, options = {}) {
   const id = String(providerId || '').trim().toLowerCase()
   if (!id || isBannedProvider(id)) return null
@@ -3394,6 +3525,7 @@ async function startCompanionDownload(providerId, folder, options = {}) {
   // launcher owns its sign-in, build picker and download; VAULTED only watches
   // the target folder so it can adopt the finished build.
   const visible = options.visible === true
+  const requestedVersion = String(options.version || '').trim()
   const runtimeMetadata = providerRuntimeMetadata(id)
   let executable = ''
   let installedNow = false
@@ -3535,8 +3667,22 @@ async function startCompanionDownload(providerId, folder, options = {}) {
       ? await configureEonForFolder(safeFolder, launcherNames)
       : null
 
+  const exactHestia = async (port) =>
+    id === 'hestia-official' && requestedVersion && safeFolder
+      ? startHestiaExactInstall({ port, folder: safeFolder, version: requestedVersion })
+      : null
+
   const existing = providerLaunchers.get(id)
   if (existing?.pid) {
+    const exact = await exactHestia(existing.bridgePort || 0)
+    if (exact && !exact.ok) {
+      return {
+        ...result,
+        started: false,
+        reason: 'build-selection-failed',
+        error: exact.error,
+      }
+    }
     const existingVersion =
       Object.keys(runtimeMetadata.manifestIds || {})[0] || runtimeMetadata.version || ''
     companionPrepareSessions.set(id, {
@@ -3551,7 +3697,12 @@ async function startCompanionDownload(providerId, folder, options = {}) {
         '',
       launcherNames,
     })
-    if (visible) {
+    if (exact) {
+      // The exact Hestia install runs by itself. Keep its window hidden because
+      // its home screen still advertises the project's current 2.02 build and
+      // would invite a second, wrong download.
+      startCompanionWindowHider(id, existing.pid)
+    } else if (visible) {
       stopCompanionWindowHider(id)
       void showCompanionLauncher(existing.pid)
     } else {
@@ -3560,6 +3711,7 @@ async function startCompanionDownload(providerId, folder, options = {}) {
     const needsSignIn = id === 'eon' && eonSetup?.signedIn === false
     return {
       ...result,
+      ...(exact ? { directInstall: exact.build } : {}),
       started: true,
       alreadyRunning: true,
       pid: existing.pid,
@@ -3636,7 +3788,19 @@ async function startCompanionDownload(providerId, folder, options = {}) {
     )
     child.unref()
     registerProviderLauncher(id, child, { bridgePort, folder: safeFolder })
-    if (visible) {
+    // Hestia's own UI defaults to the project's current build. Select the exact
+    // build through its installer before showing anything, so a Chapter 1
+    // Season 2 card cannot download a different season by accident.
+    const exact = await exactHestia(bridgePort)
+    if (exact && !exact.ok) {
+      return {
+        ...result,
+        started: false,
+        reason: 'build-selection-failed',
+        error: exact.error,
+      }
+    }
+    if (visible && !exact) {
       stopCompanionWindowHider(id)
       // Show the launcher only after its page is alive, so the player sees the
       // build picker instead of a blank frame.
@@ -3664,6 +3828,7 @@ async function startCompanionDownload(providerId, folder, options = {}) {
     const needsSignIn = id === 'eon' && eonSetup?.signedIn === false
     return {
       ...result,
+      ...(exact ? { directInstall: exact.build } : {}),
       started: true,
       pid: child.pid ?? null,
       ...(needsSignIn ? { signInRequired: true } : {}),
@@ -8619,6 +8784,10 @@ function registerIpc() {
   ipcMain.handle('arc:autofix-repair', (_event, payload) => autoFixRepair(payload))
 
   ipcMain.handle('arc:scan-builds', (_event, roots) => scanForBuilds(roots))
+  // Builds downloaded inside a companion launcher's own library are still
+  // seasons on this PC. The renderer matches these verified folders to cards,
+  // so Play appears without asking the player to import the same folder again.
+  ipcMain.handle('arc:scan-launcher-builds', () => scanLauncherBuilds())
 
   ipcMain.handle('arc:profiles-read', () => readProfilesFile())
   ipcMain.handle('arc:profiles-save', (_event, next) => writeProfilesFile(next))

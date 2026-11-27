@@ -47,6 +47,7 @@ const {
 const {
   COMPANION_PLAY_ADAPTERS,
 } = require('../electron/companionPlay.cjs')
+const { scanLauncherBuilds } = require('../electron/launcherLibraries.cjs')
 
 const MAIN = read('electron/main.cjs')
 const APP = read('src/App.tsx')
@@ -409,13 +410,20 @@ function testWorkingSeasons() {
       `ch1-s${number} must carry Era behind its playable route`,
     )
   }
-  // Era is on Season 6 today. Seasons 1, 8 and 9 have no other verified host,
-  // so an Era-only route would put a permanently locked card on the Online
-  // tab; they stay in All Seasons without an online route until Era rotates to
-  // them or a matching community hosts them.
+  // Era's verified catalog covers Seasons 1, 8 and 9 even when its live season
+  // is currently Chapter 1 Season 6. They must keep that launcher mapping so
+  // Download Season has a real handoff instead of an archive or a dead button.
   for (const number of [1, 8, 9]) {
-    assert.equal(season(`ch1-s${number}`).onlineProvider, undefined)
-    assert.equal(season(`ch1-s${number}`).onlineProviders, undefined)
+    assert.equal(
+      season(`ch1-s${number}`).onlineProvider?.id,
+      'era-official',
+      `ch1-s${number} must use Era's verified launcher`,
+    )
+    assert.equal(
+      season(`ch1-s${number}`).onlineProviders?.[0]?.id,
+      'era-official',
+      `ch1-s${number} must list Era first`,
+    )
   }
   // A dedicated community's route must stay the primary one; Era is attached
   // behind it so following a rotation never demotes SunSet or ARC.
@@ -1621,10 +1629,15 @@ function testInstallSeasonRequiresExplicitClick() {
     /const handleInstallSeason = useCallback\(\(\) => \{[\s\S]{0,4000}?checkLauncherAuth\(providerId\)/,
     'Install Season must check the season launcher sign-in before downloading',
   )
-  assert.equal(
-    /handleInstallSeason[\s\S]{0,600}openDiscordInvite/.test(app),
-    false,
-    'a community season must download inside VAULTED, never in a browser',
+  assert.match(
+    app,
+    /handleInstallSeason[\s\S]{0,3000}openDiscordInvite/,
+    'a Discord-only season must open its community download path',
+  )
+  assert.match(
+    app,
+    /downloadModeForBuild/,
+    'the card must know whether a launcher, Discord, or Add Build path exists',
   )
   assert.match(app, /onInstallSeason=\{handleInstallSeason\}/)
   assert.equal(
@@ -1644,7 +1657,7 @@ function testInstallSeasonRequiresExplicitClick() {
   const card = read('src/components/ActiveBuildCard.tsx')
   assert.match(
     card,
-    /launcherSignInRequired && !requiresSignIn[\s\S]{0,1200}onLauncherSignIn/,
+    /launcherSignInRequired &&[\s\S]{0,900}?onLauncherSignIn/,
     'the download-button slot must offer launcher sign-in first',
   )
   assert.match(card, /Signing in…/, 'the slot must say Signing in while the popup runs')
@@ -1652,6 +1665,38 @@ function testInstallSeasonRequiresExplicitClick() {
     card,
     /runtimeRequired && !runtimeReady \? null : launcherSignInRequired \? null/,
     'Download Season must stay hidden until launcher sign-in succeeds',
+  )
+  assert.match(card, /Add existing build/, 'unsourced cards must offer Add Build')
+  assert.match(card, /Get build in Discord/, 'Discord-only cards must say where the build comes from')
+  assert.match(
+    card,
+    /downloadMode === 'launcher' || onlineIsPlayable\(playMode\)/,
+    'a launcher-backed season must stay downloadable even when its live server is offline',
+  )
+  assert.match(
+    read('electron/main.cjs'),
+    /async function startHestiaExactInstall/,
+    'Hestia must install the exact season build, not its default current build',
+  )
+  assert.match(
+    read('electron/main.cjs'),
+    /invoke\('install_build'/,
+    'the exact Hestia install must use the launcher\'s own installer',
+  )
+  assert.match(
+    app,
+    /Wrong build downloaded/,
+    'a launcher that downloads another season must never be adopted as this card',
+  )
+  assert.match(
+    app,
+    /provider\.liveSeason && provider\.live\?\.liveSeasonId !== key/,
+    'a rotating provider may only download the season it currently reports',
+  )
+  assert.match(
+    app,
+    /const provider = seasonProviders\.find\(\(entry\) => entry\.id === providerId\)/,
+    'launcher download capability must use the live provider catalog',
   )
   assert.match(
     app,
@@ -2368,6 +2413,137 @@ function testCommunityLauncherUnlock() {
 }
 
 /**
+ * A build downloaded inside a companion launcher's own library is still an
+ * installed season. Lock the readers for every launcher format VAULTED can
+ * verify from disk, and the renderer handoff that turns those folders into
+ * Play-ready cards.
+ */
+function testLauncherLibraryDetection() {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'vaulted-launcher-library-'))
+  try {
+    const local = path.join(temp, 'Local')
+    const roaming = path.join(temp, 'Roaming')
+    const makeBuild = (name, version) => {
+      const folder = path.join(temp, 'builds', name)
+      const exe = path.join(
+        folder,
+        'FortniteGame',
+        'Binaries',
+        'Win64',
+        'FortniteClient-Win64-Shipping.exe',
+      )
+      fs.mkdirSync(path.dirname(exe), { recursive: true })
+      fs.writeFileSync(exe, version)
+      return folder
+    }
+    const write = (file, value) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, typeof value === 'string' ? value : JSON.stringify(value))
+    }
+
+    const omen = makeBuild('ch1-s3', '3.6')
+    write(path.join(roaming, 'launcher.omenmp.mp', '.library'), {
+      libraryDiskEntries: [{ path: omen, version: 3.6 }],
+    })
+
+    const era = makeBuild('ch1-s6', '6.21')
+    write(path.join(roaming, 'Era Launcher', 'library.json'), {
+      builds: [{ directory: era }],
+    })
+
+    const hydro = makeBuild('ch2-s5', '15.50')
+    write(path.join(local, 'Hydro', 'LauncherV4', 'seasons.json'), {
+      '15.50': { path: hydro, version: '15.50' },
+    })
+
+    const eon = makeBuild('ch2-s7', '17.50')
+    write(
+      path.join(local, 'EonLauncherV2', 'Settings.ini'),
+      `[Game]\r\nFortnitePath=${eon.replace(/\\/g, '\\\\')}\r\n`,
+    )
+
+    const hestia = makeBuild('ch1-s2', '1.11')
+    write(
+      path.join(
+        local,
+        'xyz.hestia.launcher',
+        'EBWebView',
+        'Default',
+        'Local Storage',
+        'leveldb',
+        '000003.log',
+      ),
+      `hestia.installs ${JSON.stringify({ path: hestia })}`,
+    )
+
+    const retrac = makeBuild('ch2-s4', '14.60')
+    write(
+      path.join(
+        local,
+        'launcher.retrac.site',
+        'EBWebView',
+        'Default',
+        'Local Storage',
+        'leveldb',
+        '000003.log',
+      ),
+      `library ${JSON.stringify({ state: { library: [{ rootLocation: retrac }] } })}`,
+    )
+
+    const found = scanLauncherBuilds({ env: { LOCALAPPDATA: local, APPDATA: roaming } })
+    const byProvider = new Map(found.map((entry) => [entry.providerId, entry]))
+    for (const [providerId, folder] of [
+      ['omen-official', omen],
+      ['era-official', era],
+      ['hydro', hydro],
+      ['eon', eon],
+      ['hestia-official', hestia],
+      ['retrac-official', retrac],
+    ]) {
+      assert.ok(byProvider.has(providerId), `${providerId} library must be detected`)
+      assert.equal(
+        path.resolve(byProvider.get(providerId).folder).toLowerCase(),
+        path.resolve(folder).toLowerCase(),
+        `${providerId} must resolve to its exact build folder`,
+      )
+      assert.ok(
+        fs.existsSync(byProvider.get(providerId).executable),
+        `${providerId} must only register a folder with a real client`,
+      )
+    }
+
+    // A stale entry whose client disappeared is never offered as Play-ready.
+    fs.rmSync(era, { recursive: true, force: true })
+    assert.equal(
+      scanLauncherBuilds({ env: { LOCALAPPDATA: local, APPDATA: roaming } }).some(
+        (entry) => entry.providerId === 'era-official',
+      ),
+      false,
+      'a removed base build must not stay registered',
+    )
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+
+  assert.match(MAIN, /arc:scan-launcher-builds/, 'main must expose the launcher-library scan')
+  assert.match(
+    read('electron/preload.cjs'),
+    /scanLauncherBuilds/,
+    'the renderer must receive launcher-library builds through the preload bridge',
+  )
+  assert.match(
+    APP,
+    /scanLauncherLibraryBuilds\(\)[\s\S]{0,180}applyDetectedFolders\(folders\)/,
+    'startup must merge launcher-library builds into the season cards',
+  )
+  assert.match(
+    APP,
+    /const syncLauncherLibraries[\s\S]{0,500}addEventListener\('focus', onFocus\)/,
+    'a launcher download made while VAULTED is open must appear on focus',
+  )
+}
+
+/**
  * Play is a folder -> exact build -> launcher Play handoff. Lock every active
  * external season to a launcher path and lock the known launchers to the API
  * or persisted library each project actually ships.
@@ -2393,6 +2569,16 @@ function testCompanionPlayWiring() {
   assert.match(source, /launch_neo_build/, 'Neo must launch the exact install path')
   assert.match(source, /library\.LaunchBuild/, 'Omen must use its library launch path')
   assert.match(source, /hestia\.installs/, 'Hestia must point its install map at the build')
+  assert.match(
+    source,
+    /windows-\$\{build\.version\}/,
+    'Hestia must key the exact downloaded build version, not only 1.11',
+  )
+  assert.match(
+    source,
+    /exact-build-not-found/,
+    'a generic launcher must not launch the wrong season when its card cannot be identified',
+  )
   assert.match(source, /localStorage\.getItem\('library'\)/, 'Retrac must seed its persisted library')
   assert.match(source, /FortnitePath/, 'Eon must point Settings.ini at the build')
 
@@ -2421,6 +2607,24 @@ function testCompanionPlayWiring() {
     'the card must not tell the player to press Play when VAULTED can',
   )
   assert.match(
+    APP,
+    /const actualVersion = await detectInstalledVersion\(build\)[\s\S]{0,900}provider\.mode === 'external'/,
+    'every external Play must verify the folder really holds the card build first',
+  )
+  const retracAt = APP.indexOf('const openRetracBuild = useCallback')
+  assert.ok(retracAt > 0, 'the Retrac Play entry point is missing')
+  const retracBody = APP.slice(retracAt, APP.indexOf('const openAccountPrompt', retracAt))
+  assert.match(
+    retracBody,
+    /const actualVersion = await detectInstalledVersion\(build\)/,
+    'Retrac must verify the exact 14.60 client before opening',
+  )
+  assert.match(
+    retracBody,
+    /externalLauncherRef\.current = \{[\s\S]{0,200}providerId: 'retrac-official'/,
+    'Retrac must register its tracked launcher PID so observed game-start and Stop both work',
+  )
+  assert.match(
     read('src/lib/launch.ts'),
     /autoPlay\?: boolean/,
     'the renderer must receive the auto-Play handoff result',
@@ -2445,6 +2649,7 @@ async function run() {
   testVexAddsChapter1Season7Route()
   testInstallSeasonRequiresExplicitClick()
       testCompanionDownloadHandoff()
+    testLauncherLibraryDetection()
     testCompanionPlayWiring()
     testLauncherSignInReveal()
     await testSeasonRotationGuard()

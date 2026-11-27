@@ -553,6 +553,15 @@ export interface LauncherBridge {
   /** configured install root where one-click downloads are unpacked */
   getBuildsRoot?(): Promise<string>
   scanBuilds?(roots?: string[]): Promise<string[]>
+  scanLauncherBuilds?(): Promise<
+    Array<{
+      providerId: string
+      folder: string
+      executable: string
+      version?: string
+      source?: string
+    }>
+  >
   checkUpdates?(): Promise<{ ok: boolean; version?: string | null; currentVersion?: string; error?: string }>
   installUpdate?(): Promise<{ ok: boolean; error?: string }>
   downloadUpdate?(): Promise<{ ok: boolean; error?: string }>
@@ -1106,6 +1115,23 @@ export function subscribeJoinFailed(
   callback: (payload: { id?: string; host: string; port: number; reason: string }) => void,
 ): () => void {
   return window.arc?.onJoinFailed?.(callback) ?? (() => {})
+}
+
+export async function scanLauncherLibraryBuilds(): Promise<string[]> {
+  if (!window.arc?.scanLauncherBuilds) return []
+  try {
+    const entries = await window.arc.scanLauncherBuilds()
+    if (!Array.isArray(entries)) return []
+    return [
+      ...new Set(
+        entries
+          .map((entry) => (typeof entry?.folder === 'string' ? entry.folder.trim() : ''))
+          .filter(Boolean),
+      ),
+    ]
+  } catch {
+    return []
+  }
 }
 
 export async function scanInstalledBuilds(roots: string[] = []): Promise<string[]> {
