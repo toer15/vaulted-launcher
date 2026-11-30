@@ -16,6 +16,12 @@ export interface BuildProfile {
   isInstalled: boolean
   version?: string
   label?: string
+  /**
+   * Companion launcher whose own library supplied this folder. Play reopens
+   * that launcher, not the season's primary project, so a build downloaded in
+   * Era never opens Omen's route.
+   */
+  launcherProviderId?: string
   detectedAt?: number
 }
 
@@ -40,6 +46,8 @@ export interface DetectedBuild {
   version: string
   label: string
   score: number
+  /** launcher that supplied this exact folder, when it was detected there */
+  launcherProviderId?: string
 }
 
 const STORAGE_KEY = 'vaulted.profiles.v1'
@@ -123,6 +131,7 @@ function normalizeEntry(value: unknown, fallbackKey: string): BuildProfile | nul
 
   const seasonId = text(raw.seasonId ?? raw.id ?? fallbackKey) || fallbackKey
   const providerLabel = text(raw.providerLabel ?? raw.launcherLabel)
+  const launcherProviderId = text(raw.launcherProviderId ?? raw.detectedLauncherProviderId)
   const isInstalled = raw.isInstalled !== false && Boolean(buildFolderPath)
   const detectedAt = typeof raw.detectedAt === 'number' && Number.isFinite(raw.detectedAt)
     ? raw.detectedAt
@@ -136,6 +145,7 @@ function normalizeEntry(value: unknown, fallbackKey: string): BuildProfile | nul
     isInstalled,
     version: optionalText(raw.version),
     label: optionalText(raw.label),
+    launcherProviderId: launcherProviderId || undefined,
     detectedAt,
   }
 }
@@ -298,11 +308,13 @@ export function applyProfilesToBuilds(builds: Build[], profiles: ProfilesFile): 
     const providerLabel = profileProviderLabelFor(build, profiles)
     const version = profile.version || build.version || extractVersion(folder) || 'unknown'
     const folderName = folderNameOf(folder)
+    const launcherProviderId = profile.launcherProviderId || ''
 
     if (
       build.path === folder &&
       build.executable === executable &&
       (build.providerLabel ?? '') === providerLabel &&
+      (build.launcherProviderId ?? '') === launcherProviderId &&
       build.placeholder !== true &&
       build.folderName === folderName &&
       build.version === version
@@ -316,6 +328,7 @@ export function applyProfilesToBuilds(builds: Build[], profiles: ProfilesFile): 
       path: folder,
       executable,
       providerLabel,
+      launcherProviderId: launcherProviderId || undefined,
       placeholder: false,
       folderName,
       version,
@@ -332,11 +345,19 @@ export function withDetectedBuilds(profiles: ProfilesFile, detections: DetectedB
 
   for (const detection of detections) {
     const existing = builds[detection.key]
+    // A scan of plain folders carries no launcher. Keep the known association
+    // while the folder is unchanged; a new folder with no launcher clears it
+    // so Play cannot keep opening a launcher that does not own this install.
+    const sameFolder =
+      normalizeProfilePath(existing?.buildFolderPath || '') ===
+      normalizeProfilePath(detection.folder)
     builds[detection.key] = {
       seasonId: detection.key,
       buildFolderPath: detection.folder,
       executablePath: existing?.executablePath ?? null,
       providerLabel: existing?.providerLabel ?? '',
+      launcherProviderId:
+        detection.launcherProviderId || (sameFolder ? existing?.launcherProviderId : undefined),
       isInstalled: true,
       version: detection.version || existing?.version,
       label: detection.label || existing?.label,
@@ -352,6 +373,7 @@ export function withInstalledBuild(
   profiles: ProfilesFile,
   build: Build,
   folder = build.path,
+  options: { launcherProviderId?: string } = {},
 ): ProfilesFile {
   if (!folder) return profiles
   const key = profileKeyForBuild(build)
@@ -369,6 +391,12 @@ export function withInstalledBuild(
         // replaced instead of leaving a stale path behind.
         executablePath: executableForInstalledFolder(existing, build, folder),
         providerLabel: existing?.providerLabel ?? '',
+        launcherProviderId:
+          options.launcherProviderId ||
+          (existing &&
+            normalizeProfilePath(existing.buildFolderPath) === normalizeProfilePath(folder)
+              ? existing.launcherProviderId
+              : undefined),
         isInstalled: true,
         version: build.version || existing?.version,
         label: build.season.label,

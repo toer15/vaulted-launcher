@@ -192,6 +192,8 @@ export interface Build {
   profileKey?: string
   /** launcher/provider label inherited from the global profile settings */
   providerLabel?: string
+  /** companion launcher whose own library supplied this installed folder */
+  launcherProviderId?: string
   /** bundled provider that hosts this season directly */
   onlineProvider?: OnlineProviderConfig
   /** every provider that can host this season; primary is onlineProvider */

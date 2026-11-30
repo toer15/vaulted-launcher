@@ -363,6 +363,11 @@ function parseExeRuntimeMetadata(raw) {
     downloadUrl: downloadUrl.toString(),
     downloadHosts,
     installerName,
+    // Launchers that expose their own FileVersion (Hestia does) must be
+    // updated when an old build is already on disk. Without this, any EXE in
+    // the documented folder counts as current and a self-blocking launcher is
+    // never replaced.
+    enforceVersion: raw.enforceVersion === true,
     allowUnsigned: !signerSubject,
     interactive: true,
     autoInstall: raw.autoInstall !== false,

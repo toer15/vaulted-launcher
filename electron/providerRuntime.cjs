@@ -871,14 +871,32 @@ async function ensureProviderRuntime(providerId, metadata, options = {}) {
         ? installedRecord.executable
         : ''
     if (recordedExecutable) executable = recordedExecutable
+    // An EXE launcher normally counts as current when its executable exists,
+    // because many setups have no reliable FileVersion. A launcher that gates
+    // itself on its own version (Hestia) opts into enforcement, so an outdated
+    // EXE is replaced by the catalog's installer instead of being reported as
+    // ready and then refusing to let the player in.
+    // Only read a FileVersion when it can change the decision. Most EXE
+    // launchers have no reliable version and must not pay a PowerShell probe.
+    const needsVersionRead =
+      Boolean(executable) &&
+      (metadata.kind !== 'exe' || metadata.enforceVersion === true)
+    const installedVersion = needsVersionRead ? await fileVersion(executable) : ''
+    const versionCurrent =
+      metadata.enforceVersion !== true ||
+      !installedVersion ||
+      installedVersion === release.version ||
+      installedVersion.startsWith(`${release.version}.`)
     // A launcher that is on disk but crashes on startup is not a working
     // install. `forceInstall` runs the vendor's own setup again over it, which
     // is the only repair that restores its bundled Flutter assets.
     const currentInstall =
       options.forceInstall !== true &&
-      (Boolean(recordedExecutable) ||
+      ((Boolean(recordedExecutable) && versionCurrent) ||
         (executable &&
-          (metadata.kind === 'exe' || (await fileVersion(executable)).startsWith(release.version))))
+          (metadata.kind === 'exe'
+            ? versionCurrent
+            : installedVersion.startsWith(release.version))))
     if (!currentInstall && metadata.autoInstall !== false && options.install !== false) {
       // The installer was downloaded to VAULTED's own cache and hash-checked
       // above. Run the caller's real Defender scan before Windows executes it;

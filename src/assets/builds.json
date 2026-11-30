@@ -26,11 +26,16 @@
       ],
       "sizeBytes": 6591289197,
       "onlineProvider": {
-        "id": "era-official",
+        "id": "era-season-1",
         "name": "Project Era",
         "label": "Era"
       },
       "onlineProviders": [
+        {
+          "id": "era-season-1",
+          "name": "Project Era",
+          "label": "Era"
+        },
         {
           "id": "era-official",
           "name": "Project Era",

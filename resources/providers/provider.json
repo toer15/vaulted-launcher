@@ -922,6 +922,34 @@
       }
     },
     {
+      "id": "era-season-1",
+      "name": "Project Era",
+      "label": "Era",
+      "mode": "external",
+      "launchKind": "discord",
+      "backendUrl": "https://erafn.dev/",
+      "website": "https://erafn.dev/",
+      "launchUrl": "https://discord.gg/erafn",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "population": {
+        "kind": "discord",
+        "invite": "erafn",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/erafn",
+        "guildId": "802558747695120414",
+        "label": "Era Discord"
+      },
+      "seasons": [
+        "ch1-s1"
+      ],
+      "statusUrl": "https://discord.gg/erafn",
+      "communityVerified": true
+    },
+    {
       "id": "hestia-official",
       "name": "Project Hestia",
       "label": "Hestia",
@@ -940,13 +968,14 @@
       "runtime": {
         "kind": "exe",
         "label": "Hestia Launcher",
-        "version": "0.1.7",
-        "downloadUrl": "https://ogfn.org/download",
+        "version": "0.1.9",
+        "downloadUrl": "https://content-delivery-network.ogfn.org/launcher/Hestia_0.1.9_x64-setup.exe",
         "downloadHosts": [
           "ogfn.org",
           "content-delivery-network.ogfn.org"
         ],
-        "installerName": "Hestia_0.1.7_x64-setup.exe",
+        "installerName": "Hestia_0.1.9_x64-setup.exe",
+        "enforceVersion": true,
         "silentArgs": [
           "/S"
         ],

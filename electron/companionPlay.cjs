@@ -35,6 +35,7 @@ const CLIENT_RELATIVE = path.join(
 )
 
 const KNOWN_BUILD_NAMES = {
+  '1.10': 'Chapter 1 Season 1',
   '4.5': 'Chapter 1 Season 4',
   '5.10': 'Chapter 1 Season 5',
   '8.51': 'Chapter 1 Season 8',
@@ -50,6 +51,7 @@ const KNOWN_BUILD_NAMES = {
  *  sign-in-aware Play click and still get the exact folder through the bridge. */
 const COMPANION_PLAY_ADAPTERS = Object.freeze({
   'era-official': 'era',
+  'era-season-1': 'era',
   era: 'era',
   hydro: 'hydro',
   neo: 'neo',
@@ -946,6 +948,40 @@ if ($signedOut) { 'SIGNED_OUT'; exit 3 }
 /* --------------------------------------------------------------- public --- */
 
 /**
+ * Read a launcher's page before Play automation starts. A rendered page that
+ * shows an account gate must be revealed to the player instead of being driven
+ * off-screen: its Play button cannot work until the sign-in is finished.
+ * Returns true (signed out), false (no gate), or null (page unreadable).
+ */
+async function launcherSignInState(port, options = {}) {
+  const bridgePort = Number(port) || 0
+  if (!bridgePort) return null
+  const page = await waitForLauncherPage(bridgePort, Number(options.timeoutMs) || 5_000)
+  if (!page) return null
+  try {
+    const result = await evaluate(
+      page,
+      `(() => {
+        const text = String(document.body && document.body.innerText || '');
+        if (!text.trim()) return JSON.stringify({ ready: false });
+        const buttons = Array.from(document.querySelectorAll('button, a'))
+          .map((el) => String(el.textContent || '').trim())
+          .filter(Boolean);
+        const hasSignOut = /sign out|log out|logout/i.test(text) ||
+          buttons.some((label) => /^(sign out|log out|logout)$/i.test(label));
+        const hasGate = /continue with discord|sign in to (hestia|era|neo|omen|retrac|hydro)|authorize (discord|with discord)/i.test(text) ||
+          buttons.some((label) => /^(sign in|log in|login|continue with discord)$/i.test(label));
+        return JSON.stringify({ ready: true, signedOut: !hasSignOut && hasGate });
+      })()`,
+    )
+    if (!result?.ready) return null
+    return result.signedOut === true
+  } catch {
+    return null
+  }
+}
+
+/**
  * One attempt at pointing the launcher at `folder` and pressing its own Play.
  * Callers retry this while the launcher is visible for sign-in or update.
  */
@@ -1018,6 +1054,7 @@ module.exports = {
   clickNativeLaunchButton,
   communityJunction,
   detectGameBuild,
+  launcherSignInState,
   playCompanionBuild,
   prepareEonConfig,
   prepareHydroLibrary,

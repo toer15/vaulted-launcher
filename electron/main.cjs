@@ -7,7 +7,6 @@ const zlib = require('node:zlib')
 const dns = require('node:dns')
 const net = require('node:net')
 const { spawn, execFile } = require('node:child_process')
-const { autoUpdater } = require('electron-updater')
 const {
   ensureProviderRedirects,
   stageProviderDlls,
@@ -80,6 +79,7 @@ const {
 } = require('./companionLifecycle.cjs')
 const {
   clickNativeLaunchButton,
+  launcherSignInState,
   playCompanionBuild,
   prepareEonConfig,
   readEonConfig,
@@ -89,6 +89,7 @@ const {
   readLauncherSessionOnPage,
 } = require('./launcherSession.cjs')
 const { scanLauncherBuilds } = require('./launcherLibraries.cjs')
+const { communityBuildJunction: makeCommunityBuildJunction } = require('./communityJunction.cjs')
 const rangeDownload = require('./rangeDownloader.cjs')
 const {
   ensureProviderRuntime,
@@ -215,9 +216,6 @@ let gameServerRestartTimer = null
 let gameServerStopping = false
 let playlistSyncPromise = null
 let playlistWatcher = null
-
-/** pending automatic update install */
-let autoInstallTimer = null
 
 app.setName('VAULTED Launcher')
 app.setAppUserModelId('com.vaulted.launcher')
@@ -2774,11 +2772,64 @@ async function awaitGameServerReady() {
   }
 }
 
+/**
+ * Last-resort termination for a protected anti-cheat host (Omen's oAC.exe).
+ *
+ * taskkill (and Node's process.kill) ask for query rights the protection
+ * strips, so Windows reports "Access is denied" even for the game's own PID. A
+ * handle opened with PROCESS_TERMINATE alone is still accepted. Without this,
+ * Stop closes Omen's launcher but leaves the running game behind.
+ */
+const TERMINATE_SCRIPT = `
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class VaultedTerminate {
+  [DllImport("kernel32.dll", SetLastError=true)] public static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError=true)] public static extern bool TerminateProcess(IntPtr handle, uint code);
+  [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr handle);
+  public static bool Kill(int pid) {
+    IntPtr handle = OpenProcess(0x0001, false, pid);
+    if (handle == IntPtr.Zero) return false;
+    bool ok = TerminateProcess(handle, 1);
+    CloseHandle(handle);
+    return ok;
+  }
+}
+"@
+`
+
+function forceTerminateProcesses(pids) {
+  const values = (Array.isArray(pids) ? pids : [pids])
+    .map(Number)
+    .filter((value) => Number.isInteger(value) && value > 0)
+  if (values.length === 0) return Promise.resolve(false)
+  const script = `${TERMINATE_SCRIPT}
+foreach ($target in @(${values.join(',')})) { [void][VaultedTerminate]::Kill($target) }
+'DONE'
+`
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: 20_000 },
+      (error, stdout) => resolve(!error && String(stdout).includes('DONE')),
+    )
+  })
+}
+
 function killProcessTree(pid) {
   return new Promise((resolve) => {
     if (!pid) return resolve()
     if (process.platform === 'win32') {
-      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => resolve())
+      execFile('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true }, () => {
+        // A protected game host survives taskkill; retry with the minimal
+        // handle once Windows has had a moment to deliver the first attempt.
+        if (!processAlive(pid)) return resolve()
+        setTimeout(() => {
+          void forceTerminateProcesses(pid).then(() => resolve())
+        }, 150)
+      })
     } else {
       try {
         process.kill(pid, 'SIGTERM')
@@ -2993,6 +3044,7 @@ function beginCompanionAutoPlay({
     let revealed = false
     let warmed = false
     let importAttempts = 0
+    let attentionNotified = false
     const revealLauncher = async (options = {}) => {
       if (!warmed) {
         warmed = await warmCompanionLauncherWindow(pid, {
@@ -3088,6 +3140,25 @@ function beginCompanionAutoPlay({
       if (result?.status === 'needs-import') importAttempts += 1
       if (!revealed) {
         revealed = await revealLauncher({ attempts: 10, waitMs: 500 })
+      }
+      const attention =
+        result?.status === 'needs-sign-in'
+          ? 'The launcher is waiting for sign-in. Finish signing in, then press Play again.'
+          : result?.status === 'needs-update'
+            ? 'The launcher needs its update finished before it can play this build. Finish the update, then press Play again.'
+            : result?.status === 'needs-import'
+              ? 'The launcher is not ready to play this build yet. Finish its setup, then press Play again.'
+              : ''
+      if (attention && !attentionNotified) {
+        // Stop the card saying "Starting…" while the launcher sits on an
+        // account or update page. The window is already revealed above; tell
+        // the renderer to show the gate instead of waiting for a game that
+        // cannot start yet.
+        attentionNotified = true
+        send('arc:companion-play-attention', {
+          providerId: id,
+          message: attention,
+        })
       }
       // Keep trying while the player signs in or updates the launcher. The
       // moment the launcher accepts the build, VAULTED hides it again.
@@ -3842,6 +3913,92 @@ async function startCompanionDownload(providerId, folder, options = {}) {
   }
 }
 
+/** A launcher library stores "era-official"; a season route may say "era". */
+function launcherLibraryBaseId(value) {
+  return String(value || '')
+    .trim()
+    .toLowerCase()
+    .replace(/-official$/, '')
+}
+
+/** Every verified build the given launcher has saved in its own library. */
+function launcherLibraryEntries(providerId) {
+  const base = launcherLibraryBaseId(providerId)
+  if (!base) return []
+  try {
+    return scanLauncherBuilds().filter(
+      (entry) => launcherLibraryBaseId(entry.providerId) === base,
+    )
+  } catch {
+    return []
+  }
+}
+
+function launcherLibraryVersion(value) {
+  const match = String(value || '').match(/(?<!\d)(\d{1,2}\.\d{1,2})(?:\.\d{1,2})?(?!\d)/)
+  return match ? match[1] : ''
+}
+
+/**
+ * Pick the build the launcher just installed. A new folder in that provider's
+ * library is the download; an older folder is accepted only when its own
+ * version matches the season, so a stale install can never satisfy the card.
+ */
+function adoptLauncherLibraryBuild(providerId, requestedVersion, baseline) {
+  const wanted = launcherLibraryVersion(requestedVersion)
+  const candidates = launcherLibraryEntries(providerId).filter((entry) => {
+    if (!entry.executable) return false
+    const version = launcherLibraryVersion(entry.version || entry.folder)
+    return !wanted || !version || version === wanted
+  })
+  if (candidates.length === 0) return null
+  const fresh = candidates.filter(
+    (entry) => !baseline.has(normalizedFolder(entry.folder)),
+  )
+  const exact = (list) =>
+    list.filter(
+      (entry) => wanted && launcherLibraryVersion(entry.version || entry.folder) === wanted,
+    )
+  return (
+    exact(fresh)[0] ||
+    exact(candidates)[0] ||
+    fresh[0] ||
+    (wanted ? null : candidates[0])
+  )
+}
+
+/**
+ * A Discord-distributed launcher may save the build beside its own install
+ * instead of in one of the libraries VAULTED reads. Scan that launcher's folder
+ * for the exact client and accept it only when its real version matches the
+ * season; an unknown or different build is never linked.
+ */
+async function adoptCommunityLauncherBuild(providerId, requestedVersion, baseline) {
+  const executable = communityLauncherExecutable(providerId, communityLauncherRoot())
+  if (!executable) return null
+  const found = findPrimaryExecutable(path.dirname(executable))
+  if (!found) return null
+  const folder = folderForExecutable(found)
+  if (baseline.has(normalizedFolder(folder))) return null
+  const wanted = launcherLibraryVersion(requestedVersion)
+  const version = await launcherFolderVersion(folder, '')
+  if (!version) return null
+  if (wanted && launcherLibraryVersion(version) !== wanted) return null
+  return { folder, executable: found, version }
+}
+
+/** The real version inside the adopted folder; the card's version is a fallback. */
+async function launcherFolderVersion(folder, fallback = '') {
+  try {
+    const detected = await detectBuildVersion(folder)
+    const version = String(detected?.version || '').trim()
+    if (version) return version
+  } catch {
+    /* the client reports its version through the executable; use the fallback */
+  }
+  return launcherLibraryVersion(fallback)
+}
+
 /**
  * Hand a season install to the wired launcher, then adopt the folder it
  * produces. This deliberately never fetches an archive: the launcher owns its
@@ -3855,6 +4012,10 @@ async function launcherInstall(payload = {}) {
   if (!id || !providerId) {
     throw new Error('This season is not mapped to a launcher.')
   }
+  // Official launchers are installed by VAULTED and have runtime metadata;
+  // imported Discord launchers do not. The watcher below must know which one
+  // it is watching, so resolve it once for the whole install.
+  const runtimeMetadata = providerRuntimeMetadata(providerId)
   if (downloads.has(id)) {
     throw new Error('This season is already downloading.')
   }
@@ -3929,6 +4090,16 @@ async function launcherInstall(payload = {}) {
       }
     }
 
+    const requestedVersion = launcherLibraryVersion(payload?.version)
+    const libraryBaseline = new Set(
+      launcherLibraryEntries(providerId).map((entry) => normalizedFolder(entry.folder)),
+    )
+    const startedAt = Date.now()
+    let libraryScanAt = startedAt + 10_000
+    // Imported Discord launchers have no catalog library. Their own install
+    // folder is the only place VAULTED can look without guessing.
+    let communityScanAt = startedAt + 60_000
+
     for (;;) {
       if (controller.signal.aborted) throw abortError()
       const executable = findExecutable(targetDir)
@@ -3939,9 +4110,65 @@ async function launcherInstall(payload = {}) {
           label: companion.label,
           folder: targetDir,
           executable,
+          buildVersion: await launcherFolderVersion(targetDir, requestedVersion),
+          launcherProviderId: providerId,
           started: true,
           pending: false,
           companion,
+        }
+      }
+
+      // Most launchers install into their own library, not into the folder
+      // VAULTED passed. Adopt the exact build they produce there instead of
+      // reporting an install that never appears in our target folder.
+      if (Date.now() >= libraryScanAt) {
+        libraryScanAt = Date.now() + 15_000
+        const adopted = adoptLauncherLibraryBuild(
+          providerId,
+          requestedVersion,
+          libraryBaseline,
+        )
+        if (adopted) {
+          progress(total || (await folderSize(adopted.folder)) || 0, 'downloading')
+          return {
+            providerId,
+            label: companion.label,
+            folder: adopted.folder,
+            executable: adopted.executable,
+            buildVersion: await launcherFolderVersion(
+              adopted.folder,
+              adopted.version || requestedVersion,
+            ),
+            launcherProviderId: providerId,
+            started: true,
+            pending: false,
+            companion,
+          }
+        }
+      }
+
+      // A community launcher that saves beside itself is adopted from that
+      // folder. The version check above keeps another season out of this card.
+      if (!runtimeMetadata && Date.now() >= communityScanAt) {
+        communityScanAt = Date.now() + 60_000
+        const adopted = await adoptCommunityLauncherBuild(
+          providerId,
+          requestedVersion,
+          libraryBaseline,
+        )
+        if (adopted) {
+          progress(total || (await folderSize(adopted.folder)) || 0, 'downloading')
+          return {
+            providerId,
+            label: companion.label,
+            folder: adopted.folder,
+            executable: adopted.executable,
+            buildVersion: adopted.version,
+            launcherProviderId: providerId,
+            started: true,
+            pending: false,
+            companion,
+          }
         }
       }
 
@@ -3960,19 +4187,24 @@ async function launcherInstall(payload = {}) {
       }
       progress(received, received > 0 ? 'downloading' : 'launcher')
 
-      // No launcher is required to auto-start its download. Keep the visible
-      // window open and let the player finish there; do not pretend VAULTED is
-      // still transferring bytes by leaving a fake progress card up forever.
+      // A visible launcher may download into its library where VAULTED cannot
+      // count bytes. While its window is still open, keep waiting for that
+      // download instead of dropping the install after the first quiet spell.
       if (received === 0 && Date.now() - quietSince > 90_000) {
-        return {
-          providerId,
-          label: companion.label,
-          folder: targetDir,
-          executable: null,
-          started: true,
-          pending: true,
-          companion,
-          reason: 'launcher-pending',
+        const prepared = companionPrepareSessions.get(id)
+        const launcherOpen =
+          Boolean(providerLaunchers.get(id)?.pid) || Boolean(prepared?.pid)
+        if (!launcherOpen || Date.now() - startedAt > 3 * 60 * 60_000) {
+          return {
+            providerId,
+            label: companion.label,
+            folder: targetDir,
+            executable: null,
+            started: true,
+            pending: true,
+            companion,
+            reason: 'launcher-pending',
+          }
         }
       }
       // A download that stopped growing for this long is no longer a live
@@ -4234,39 +4466,19 @@ async function startImportedCommunityLauncher(providerId, launchOptions = {}) {
  * %LOCALAPPDATA%\VAULTED\community-launchers\builds\ch1-s3.
  */
 function communityBuildJunction(folder) {
-  const target = path.resolve(folder)
-  const base = process.env.LOCALAPPDATA
-    ? path.join(process.env.LOCALAPPDATA, 'VAULTED', 'community-launchers', 'builds')
-    : ''
-  if (!base) return target
-  const link = path.join(base, path.basename(target))
+  let profiles = null
   try {
-    fs.mkdirSync(base, { recursive: true })
-    let existing = null
-    try {
-      existing = fs.lstatSync(link)
-    } catch {
-      existing = null
-    }
-    if (existing) {
-      if (existing.isSymbolicLink()) {
-        const current = fs.readlinkSync(link)
-        if (path.resolve(current) === target) return link
-        fs.rmSync(link, { recursive: true, force: true })
-      } else {
-        return target
-      }
-    }
-    fs.symlinkSync(target, link, 'junction')
-    return link
-  } catch (error) {
-    console.warn(
-      `[VAULTED] could not create the launcher build junction: ${
-        error instanceof Error ? error.message : error
-      }`,
-    )
-    return target
+    profiles = readProfilesFile()
+  } catch {
+    profiles = null
   }
+  return makeCommunityBuildJunction(folder, {
+    env: process.env,
+    buildRoots: [profiles?.defaultBuildsRoot || ''],
+    profileFolders: Object.values(profiles?.builds || {})
+      .map((entry) => entry?.buildFolderPath)
+      .filter((value) => typeof value === 'string' && value.trim()),
+  })
 }
 
 /**
@@ -4829,10 +5041,19 @@ async function killFortniteProcesses() {
         }),
     ),
   )
-  const remaining = await processPidsByImage(FORTNITE_GAME_IMAGES)
+  let remaining = await processPidsByImage(FORTNITE_GAME_IMAGES)
   if (remaining.length > 0) {
     found = true
     for (const pid of remaining) await killProcessTree(pid)
+    // Omen's anti-cheat host rejects taskkill ("Access is denied") but still
+    // accepts a PROCESS_TERMINATE handle. Re-probe by image before every
+    // attempt so a recycled PID can never be terminated in its place.
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await delay(350)
+      remaining = await processPidsByImage(FORTNITE_GAME_IMAGES)
+      if (remaining.length === 0) break
+      await forceTerminateProcesses(remaining)
+    }
   }
   return found
 }
@@ -7894,6 +8115,34 @@ async function openProviderLauncherEntry(providerId, options = {}) {
             signIn: true,
           }
         }
+        // A launcher already on its account page cannot auto-Play. Reveal the
+        // window and return a sign-in result so Play is not left on Starting.
+        const signInState = await launcherSignInState(prepared.port)
+        if (signInState === true) {
+          stopCompanionWindowHider(id)
+          const revealed = await revealCompanionSignInWindow(preparedPid, preparedNames)
+          const revealedPid = revealed.pid > 0 ? revealed.pid : preparedPid
+          companionPrepareSessions.set(id, {
+            ...prepared,
+            pid: revealedPid,
+            folder: preparedFolder,
+          })
+          if (!revealed.visible) {
+            return {
+              opened: false,
+              error: `${profile.label} is waiting for sign-in but its window could not be shown.`,
+            }
+          }
+          return {
+            opened: true,
+            path: prepared.executable,
+            pid: revealedPid,
+            tracked: true,
+            visible: true,
+            signInRequired: true,
+            waitingForGame: false,
+          }
+        }
         const gameExecutable =
           buildExecutable || findPrimaryExecutable(preparedFolder)
         watchCommunityGameStart({
@@ -8117,6 +8366,25 @@ async function openProviderLauncherEntry(providerId, options = {}) {
           return result
         }
         if (started.pid && buildFolder) {
+          // Detect an account gate before starting the hidden Play automation.
+          // Revealing the launcher is the only useful action while it is shown.
+          const signInState = await launcherSignInState(started.bridgePort || 0)
+          if (signInState === true) {
+            stopCompanionWindowHider(id)
+            const revealed = await revealCompanionSignInWindow(started.pid, launcherNames)
+            result.visible = revealed.visible
+            if (revealed.pid > 0) result.pid = revealed.pid
+            if (!revealed.visible) {
+              return {
+                opened: false,
+                error: `${profile.label} is waiting for sign-in but its window could not be shown.`,
+              }
+            }
+            result.signInRequired = true
+            result.waitingForGame = false
+            result.autoPlay = false
+            return result
+          }
           const gameExecutable =
             buildExecutable || findPrimaryExecutable(buildFolder) || ''
           watchCommunityGameStart({
@@ -9589,57 +9857,6 @@ function runSmokeTest() {
   }, 1500)
 }
 
-/**
- * Applies a downloaded update without any browser or download page. Waits for
- * an active build download or running game to finish so it never interrupts
- * one, then installs silently and reopens the launcher on the new version.
- */
-function scheduleSilentInstall() {
-  if (DEV || SMOKE || autoInstallTimer) return
-
-  const attempt = () => {
-    if (downloads.size > 0 || running.size > 0) {
-      autoInstallTimer = setTimeout(attempt, 30_000)
-      return
-    }
-    autoInstallTimer = null
-    try {
-      autoUpdater.quitAndInstall(true, true)
-    } catch {
-      /* autoInstallOnAppQuit is the fallback */
-    }
-  }
-
-  autoInstallTimer = setTimeout(attempt, 10_000)
-}
-
-ipcMain.handle('arc:check-updates', async () => {
-  try {
-    const result = await autoUpdater.checkForUpdates()
-    return { ok: true, version: result?.updateInfo?.version ?? null, currentVersion: app.getVersion() }
-  } catch (error) {
-    return { ok: false, error: String(error && error.message ? error.message : error) }
-  }
-})
-
-ipcMain.handle('arc:install-update', async () => {
-  try {
-    autoUpdater.quitAndInstall()
-    return { ok: true }
-  } catch (error) {
-    return { ok: false, error: String(error && error.message ? error.message : error) }
-  }
-})
-
-ipcMain.handle('arc:download-update', async () => {
-  try {
-    await autoUpdater.downloadUpdate()
-    return { ok: true }
-  } catch (error) {
-    return { ok: false, error: String(error && error.message ? error.message : error) }
-  }
-})
-
 app.whenReady().then(async () => {
   // The runtime lives in app data so upgrades refresh it in one place. Copy it
   // before a download or Play can use it, and never block the UI on failure:
@@ -9667,38 +9884,9 @@ app.whenReady().then(async () => {
     app.on('render-process-gone', (_event, _contents, details) => smokeLog('render gone: ' + JSON.stringify(details)))
   }
 
-  // Keep the launcher on the newest release without requiring a Settings
-  // click: check on launch, download in the background, then install as soon
-  // as no game or build download is active.
-  autoUpdater.autoDownload = true
-  autoUpdater.autoInstallOnAppQuit = true
-  autoUpdater.autoRunAppAfterInstall = true
-  autoUpdater.on('update-available', (info) => {
-    send('arc:update-available', { version: info.version })
-  })
-  autoUpdater.on('update-downloaded', (info) => {
-    send('arc:update-downloaded', { version: info.version })
-    scheduleSilentInstall()
-  })
-  autoUpdater.on('download-progress', (progress) => {
-    send('arc:update-progress', { percent: Math.round(progress?.percent ?? 0) })
-  })
-  autoUpdater.on('error', (err) => {
-    const message = String(err && err.message ? err.message : err)
-    send('arc:update-error', { message })
-    if (SMOKE) smokeLog('updater error: ' + message)
-  })
-
   registerIpc()
   createWindow()
   startPlaylistWatcher()
-
-  // Check on launch and every five minutes; downloads install themselves.
-  if (!DEV && !SMOKE) {
-    const check = () => autoUpdater.checkForUpdates().catch(() => {})
-    setTimeout(check, 5000)
-    setInterval(check, 5 * 60 * 1000)
-  }
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()

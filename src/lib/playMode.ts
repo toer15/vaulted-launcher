@@ -139,12 +139,16 @@ export function onlineIsPlayable(mode: SeasonPlayMode | null | undefined): boole
 }
 
 /**
- * True when the season has any configured online route, even if it is down or
- * locked behind a build mismatch. The Online library tab is the inventory of
- * online seasons, not only the ones playable this second.
+ * True when the season has an online route the Online library tab can offer.
+ * A season whose only route is a bundled profile, a locked community build, or
+ * a dead backend still keeps its card and download in the other tabs, but its
+ * badge reads ONLINE UNAVAILABLE, so it must not be listed as an online season.
  */
 export function onlineHasRoute(mode: SeasonPlayMode | null | undefined): boolean {
   if (!mode || mode.archived) return false
+  // The Online tab is the inventory of seasons a player can enter online, not
+  // a list of seasons that might get a route later. Unavailable stays in All.
+  if (onlineIsUnavailable(mode)) return false
   // A directory row without a live sample only says a project lists the
   // season; it is not a route. Keep it out of the Online library until the
   // directory (or another source) proves there is something to join.

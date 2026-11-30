@@ -22,6 +22,19 @@ export interface ProviderLauncherStatus {
   startedAt: string
 }
 
+/**
+ * A season folder found in a companion launcher's own library. The provider is
+ * the launcher that supplied the folder, so Play can reopen that launcher
+ * instead of the season's primary project.
+ */
+export interface LauncherLibraryBuild {
+  providerId: string
+  folder: string
+  executable?: string
+  version?: string
+  source?: string
+}
+
 export interface ProviderLauncherExit {
   providerId: string
   pid: number
@@ -258,6 +271,10 @@ export interface LauncherInstallResult {
   label: string
   folder: string
   executable: string | null
+  /** exact build version detected inside the folder the launcher installed */
+  buildVersion?: string
+  /** launcher whose own library supplied the adopted folder */
+  launcherProviderId?: string
   started: boolean
   /** the launcher is open but has not produced a client yet */
   pending?: boolean
@@ -419,6 +436,7 @@ export interface LauncherBridge {
   onCompanionGameStarted?(callback: (payload: { providerId: string; pid: number }) => void): () => void
   /** the launcher opened but Fortnite never started (firewall prompt, closed, …) */
   onCompanionGameTimeout?(callback: (payload: { providerId: string; message: string }) => void): () => void
+  onCompanionPlayAttention?(callback: (payload: { providerId: string; message: string }) => void): () => void
   /** main handed this downloaded build to the community launcher's library */
   onCommunityBuildLinked?(callback: (payload: {
     providerId: string
@@ -553,22 +571,7 @@ export interface LauncherBridge {
   /** configured install root where one-click downloads are unpacked */
   getBuildsRoot?(): Promise<string>
   scanBuilds?(roots?: string[]): Promise<string[]>
-  scanLauncherBuilds?(): Promise<
-    Array<{
-      providerId: string
-      folder: string
-      executable: string
-      version?: string
-      source?: string
-    }>
-  >
-  checkUpdates?(): Promise<{ ok: boolean; version?: string | null; currentVersion?: string; error?: string }>
-  installUpdate?(): Promise<{ ok: boolean; error?: string }>
-  downloadUpdate?(): Promise<{ ok: boolean; error?: string }>
-  onUpdateAvailable?(callback: (info: { version: string }) => void): () => void
-  onUpdateDownloaded?(callback: (info: { version: string }) => void): () => void
-  onUpdateProgress?(callback: (info: { percent: number }) => void): () => void
-  onUpdateError?(callback: (info: { message: string }) => void): () => void
+  scanLauncherBuilds?(): Promise<LauncherLibraryBuild[]>
   session?: {
     /** synchronous, so the first render already knows the user */
     readSync(): string | null
@@ -602,6 +605,8 @@ export interface LauncherBridge {
     waitingForGame?: boolean
     /** main is selecting this exact build and pressing the launcher's Play */
     autoPlay?: boolean
+    /** the launcher is on its account page; its window was revealed */
+    signInRequired?: boolean
     /** the community step is required because no launcher is installed */
     community?: boolean
     /** invite the in-app community dialog can show; never opened by VAULTED */
@@ -1087,6 +1092,12 @@ export function subscribeCompanionGameTimeout(
   return window.arc?.onCompanionGameTimeout?.(callback) ?? (() => {})
 }
 
+export function subscribeCompanionPlayAttention(
+  callback: (payload: { providerId: string; message: string }) => void,
+): () => void {
+  return window.arc?.onCompanionPlayAttention?.(callback) ?? (() => {})
+}
+
 export function subscribeCommunityBuildLinked(
   callback: (payload: {
     providerId: string
@@ -1117,18 +1128,30 @@ export function subscribeJoinFailed(
   return window.arc?.onJoinFailed?.(callback) ?? (() => {})
 }
 
-export async function scanLauncherLibraryBuilds(): Promise<string[]> {
+export async function scanLauncherLibraryBuilds(): Promise<LauncherLibraryBuild[]> {
   if (!window.arc?.scanLauncherBuilds) return []
   try {
     const entries = await window.arc.scanLauncherBuilds()
     if (!Array.isArray(entries)) return []
-    return [
-      ...new Set(
-        entries
-          .map((entry) => (typeof entry?.folder === 'string' ? entry.folder.trim() : ''))
-          .filter(Boolean),
-      ),
-    ]
+    const found = new Map<string, LauncherLibraryBuild>()
+    for (const entry of entries) {
+      const folder = typeof entry?.folder === 'string' ? entry.folder.trim() : ''
+      const providerId = typeof entry?.providerId === 'string' ? entry.providerId.trim() : ''
+      if (!folder || !providerId) continue
+      // One folder may be listed twice by a launcher's damaged store, but a
+      // provider must never be dropped: the card is tied to the launcher that
+      // actually supplied it.
+      const key = `${providerId.toLowerCase()}|${folder.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()}`
+      if (found.has(key)) continue
+      found.set(key, {
+        providerId,
+        folder,
+        executable: typeof entry.executable === 'string' ? entry.executable : '',
+        version: typeof entry.version === 'string' ? entry.version : '',
+        source: typeof entry.source === 'string' ? entry.source : 'library',
+      })
+    }
+    return [...found.values()]
   } catch {
     return []
   }

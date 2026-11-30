@@ -210,8 +210,18 @@ assert.match(
 )
 assert.match(
   main,
-  /fs\.symlinkSync\(target, link, 'junction'\)/,
+  /makeCommunityBuildJunction\(folder, \{/,
   'the launcher receives a space-free junction to the same build',
+)
+assert.match(
+  read('electron/communityJunction.cjs'),
+  /fs\.symlinkSync\(target, link, 'junction'\)/,
+  'the community junction is created under the VAULTED builds root',
+)
+assert.match(
+  read('electron/communityJunction.cjs'),
+  /normalize\(link\) === normalize\(target\)/,
+  'a junction handed back by a launcher is never re-pointed at itself',
 )
 assert.match(
   read('electron/communityBridge.cjs'),
@@ -317,17 +327,17 @@ assert.match(
 assert.match(
   launchSource,
   /const handleInstallSeason = useCallback\(\(\) => \{[\s\S]{0,4000}?requestDownload\(build, \{ explicit: true, providerId \}\)/,
-  'Download must hand off to the wired launcher, never fetch an archive',
+  'Install Season must hand the season to its wired launcher',
 )
 assert.match(
   launchSource,
-  /handleInstallSeason[\s\S]{0,3000}openDiscordInvite/,
-  'a Discord-only season must open its community download path',
+  /const ensureSeasonLauncher = useCallback\(/,
+  'a Discord community launcher must be imported once before the handoff',
 )
 assert.equal(
-  /if \(gate\) \{[\s\S]{0,600}openDiscordInvite/.test(launchSource),
+  /const beginDownload = useCallback\(/.test(launchSource),
   false,
-  'a missing community launcher must not fall through to a generic browser tab',
+  'VAULTED must never fetch a season archive itself',
 )
 const ch1s3Entry = builds.seasons['ch1-s3']
 assert.equal(
@@ -344,6 +354,31 @@ assert.match(
   mainSource,
   /function autoDiscoverCommunityLauncher\(providerId\)/,
   'main must still detect an installed community launcher',
+)
+assert.match(
+  mainSource,
+  /async function launcherInstall\(payload = \{\}\) \{[\s\S]{0,600}?const runtimeMetadata = providerRuntimeMetadata\(providerId\)/,
+  'the launcher watcher must resolve runtime metadata before it scans libraries',
+)
+assert.match(
+  read('electron/companionPlay.cjs'),
+  /async function launcherSignInState\(port, options = \{\}\)/,
+  'Play must probe the launcher page for an account gate',
+)
+assert.match(
+  mainSource,
+  /launcherSignInState\(prepared\.port\)[\s\S]{0,900}?signInRequired: true/,
+  'a prepared launcher on its sign-in page must be revealed, not hidden',
+)
+assert.match(
+  mainSource,
+  /arc:companion-play-attention/,
+  'delayed launcher attention states must reach the card',
+)
+assert.match(
+  launchSource,
+  /result\.signInRequired === true[\s\S]{0,600}?setLaunchFailure/,
+  'Play must leave Starting and show the launcher sign-in gate',
 )
 assert.match(
   mainSource,

@@ -1,6 +1,6 @@
 {
   "_format": "version = newest released launcher version, url = its download page/installer, notes = optional short changelog.",
-  "version": "1.0.259",
-  "url": "https://github.com/toer15/vaulted-launcher/releases/download/v1.0.259/VAULTED-Launcher-1.0.259-Setup.exe",
-  "notes": "Launcher sign-in is now a compact in-app popup with automatic saved-session detection and a Settings launcher scan. Adds verified Chapter OG, EVO, Venom and Project VEX routes, refreshes stale library placeholders, keeps directory-only listings out of Online, and raises large season downloads to a measured 24-connection pool with burst-aware backoff."
+  "version": "1.0.279",
+  "url": "https://github.com/toer15/vaulted-launcher/releases/download/v1.0.279/VAULTED-Launcher-1.0.279-Setup.exe",
+  "notes": "Every online season now installs through its own community launcher, and Play hands that launcher the exact downloaded build. Downloads and Play no longer require a VAULTED account, launcher sign-in and update screens are surfaced instead of leaving Play stuck, Hestia moves to 0.1.9, Era Season 1 is available, and community build folders use space-free junctions so unquoted anticheat command lines still find the season."
 }

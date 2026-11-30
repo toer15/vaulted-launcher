@@ -6,7 +6,6 @@ import {
   CheckCircle2,
   ChevronRight,
   Cloud,
-  CloudDownload,
   Droplet,
   FolderSearch,
   HardDrive,
@@ -53,11 +52,6 @@ interface SettingsViewProps {
   detectedBuildCount: number
   onPickDefaultBuildsRoot: () => Promise<string | null>
   appVersion: string
-  updateState: { state: 'idle' | 'checking' | 'current' | 'available' | 'error'; message?: string; url?: string }
-  updateReady?: boolean
-  onCheckUpdates: () => void
-  onDownloadUpdate?: () => void
-  onRestartToUpdate?: () => void
   launcherScan: LauncherScanResult | null
   launcherScanBusy: boolean
   onVerifyLaunchers: () => void
@@ -152,11 +146,6 @@ export function SettingsView({
   detectedBuildCount,
   onPickDefaultBuildsRoot,
   appVersion,
-  updateState,
-  updateReady,
-  onCheckUpdates,
-  onDownloadUpdate,
-  onRestartToUpdate,
   launcherScan,
   launcherScanBusy,
   onVerifyLaunchers,
@@ -619,70 +608,6 @@ export function SettingsView({
                 : 'Manifest not loaded yet.'}
           </p>
           {sourcesError && <p className="mt-2 text-[11px] leading-relaxed text-rose-300">{sourcesError}</p>}
-        </div>
-      </section>
-
-      {/* updates */}
-      <section className="mt-4 rounded-2xl border border-line bg-black/25">
-        <div className="flex items-center justify-between gap-2 border-b border-line/70 px-4 py-3">
-          <h2 className="text-[12px] font-semibold uppercase tracking-[0.14em] text-mist">App updates</h2>
-          <span className="font-mono text-[11px] text-fog">v{appVersion}</span>
-        </div>
-        <div className="flex items-start gap-3 p-4">
-          <CloudDownload className="mt-0.5 h-4 w-4 shrink-0 text-fog" />
-          <div className="min-w-0">
-            <p className="text-[12px] leading-relaxed text-mist/85">
-              VAULTED updates itself in the background — it checks, downloads and restarts into the new version
-              automatically. No browser, no download page, nothing to click.
-            </p>
-            {updateState.message && (
-              <p
-                className={cx(
-                  'mt-2 text-[11.5px] leading-relaxed',
-                  updateState.state === 'available'
-                    ? 'text-emerald-300'
-                    : updateState.state === 'error'
-                      ? 'text-rose-300'
-                      : 'text-fog',
-                )}
-              >
-                {updateState.message}
-              </p>
-            )}
-            <div className="mt-3 flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={onCheckUpdates}
-                disabled={updateState.state === 'checking'}
-                className="inline-flex items-center gap-2 rounded-xl border border-line bg-white/[0.03] px-3.5 py-2 text-[12px] font-medium text-mist transition-colors duration-200 hover:border-arc/40 hover:bg-white/[0.08] hover:text-white disabled:cursor-progress disabled:opacity-70"
-              >
-                {updateState.state === 'checking' ? (
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                ) : (
-                  <RefreshCw className="h-3.5 w-3.5" />
-                )}
-                Check for updates
-              </button>
-              {updateState.state === 'available' && !updateReady && (
-                <button
-                  type="button"
-                  onClick={() => onDownloadUpdate?.()}
-                  className="inline-flex items-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-400/[0.08] px-3.5 py-2 text-[12px] font-semibold text-emerald-200 transition-colors duration-200 hover:bg-emerald-400/15 hover:text-white"
-                >
-                  <CloudDownload className="h-3.5 w-3.5" /> Download update
-                </button>
-              )}
-              {updateReady && (
-                <button
-                  type="button"
-                  onClick={() => onRestartToUpdate?.()}
-                  className="inline-flex items-center gap-2 rounded-xl border border-amber-400/30 bg-amber-400/[0.08] px-3.5 py-2 text-[12px] font-semibold text-amber-200 transition-colors duration-200 hover:bg-amber-400/15 hover:text-white"
-                >
-                  <RefreshCw className="h-3.5 w-3.5" /> Restart now
-                </button>
-              )}
-            </div>
-          </div>
         </div>
       </section>
 

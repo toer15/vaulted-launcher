@@ -12,6 +12,7 @@ const root = path.join(__dirname, '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
 
 const expected = {
+  'era-season-1': 'ch1-s1',
   'rewind-official': 'ch4-s2',
   'omen-official': 'ch1-s3',
   'vynx-official': 'ch2-s1',

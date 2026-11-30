@@ -47,9 +47,11 @@ import {
   closeBuildProcess,
   deleteBuild,
   detectProviderLauncher,
+  fetchCommunityLauncherStatus,
   fetchProviderRuntimeStatus,
   getBuildSize,
   hasNativeBridge,
+  importCommunityLauncherFile,
   installProviderRuntime,
   installSeasonInLauncher,
   launchBuild,
@@ -57,6 +59,7 @@ import {
   openBuildFolder,
   pauseDownload,
   pickBuildFolder,
+  pickCommunityLauncherFile,
   pickExistingBuildFolder,
   pickInstallDir,
   recordLauncherAccount,
@@ -69,6 +72,7 @@ import {
   subscribeCommunityBuildLinked,
   subscribeCompanionGameStarted,
   subscribeCompanionGameTimeout,
+  subscribeCompanionPlayAttention,
   subscribeDownloadProgress,
   subscribeJoinFailed,
   stopProviderLauncher,
@@ -78,6 +82,7 @@ import {
   verifyBuildFiles,
   type CompanionDownloadResult,
   type LauncherAuthStatus,
+  type LauncherLibraryBuild,
   type LauncherScanResult,
   type ProviderLauncherDetection,
   type ProviderRuntimeProgress,
@@ -86,7 +91,6 @@ import {
 import { clearSession as clearNetworkSession } from './lib/network'
 import {
   clearSession,
-  compareVersions,
   fetchActive,
   fetchCommunityDirectory,
   fetchManifest,
@@ -616,12 +620,6 @@ export default function App() {
   const autoScanned = useRef(false)
   const scannedRoot = useRef('')
   const [launchAttempts] = useState(() => new LaunchAttemptTracker())
-  const [updateState, setUpdateState] = useState<{
-    state: 'idle' | 'checking' | 'current' | 'available' | 'error'
-    message?: string
-    url?: string
-  }>({ state: 'idle' })
-  const [updateReady, setUpdateReady] = useState(false)
   const [hostedLobby, setHostedLobby] = useState<{
     address: string
     port: number
@@ -742,25 +740,6 @@ export default function App() {
     username: session?.user.username,
     token: providerOnly ? undefined : session?.token,
   })
-
-  // silent auto-update events from main process
-  useEffect(() => {
-    if (!window.arc?.onUpdateAvailable) return
-    const offAvail = window.arc.onUpdateAvailable((info) => {
-      setUpdateState({ state: 'available', message: `v${info.version} available — download in Settings.` })
-    })
-    const offDone = window.arc.onUpdateDownloaded?.((info) => {
-      setUpdateState({ state: 'available', message: `v${info.version} downloaded — restart to install.` })
-      setUpdateReady(true)
-    })
-    const offProgress = window.arc.onUpdateProgress?.((info) => {
-      setUpdateState((prev) => (prev.state === 'available' ? { ...prev, message: `Downloading update… ${info.percent}%` } : prev))
-    })
-    const offError = window.arc.onUpdateError?.((info) => {
-      setUpdateState({ state: 'error', message: info.message || 'Update download failed.' })
-    })
-    return () => { offAvail(); offDone?.(); offProgress?.(); offError?.() }
-  }, [])
 
   // Every card is driven by the same normalised manifest: id, chapter/season,
   // version, size, one-click URL, runtime profile and resolved install folder.
@@ -1031,10 +1010,10 @@ export default function App() {
       : null
 
   /**
-   * Whether this provider can install this exact card. A rotating project
-   * publishes only its current season; if that season is unknown or different,
-   * opening its launcher would download the wrong build. Never treat a
-   * provider's historical season list as a download promise.
+   * Whether this provider can route this card live right now. A rotating
+   * project publishes only its current season; if that season is unknown or
+   * different, its live route must stay locked. This is the Play check, not the
+   * install check: a launcher can still install an older season it supports.
    */
   const providerSupportsBuild = useCallback(
     (provider: GlobalBackend, build: Build): boolean => {
@@ -1047,32 +1026,81 @@ export default function App() {
   )
 
   /**
-   * What the missing-season button can actually do. A provider with a launcher
-   * owns the download; a Discord-only provider opens its community; anything
-   * else has no source and must use Add Build.
+   * Install support is not the live-route check. A rotating project can be live
+   * on one season while its launcher still owns the build for another; the
+   * downloaded folder's real version is checked before anything is linked.
+   */
+  const providerOffersBuild = useCallback(
+    (provider: GlobalBackend, build: Build): boolean => {
+      const key = artKeyFor(build.season) ?? build.id
+      return Boolean(key && provider.supportedSeasons.includes(key))
+    },
+    [],
+  )
+
+  /**
+   * The launcher that owns this season's download. A provider with launcher or
+   * runtime metadata wins; otherwise the season's external Discord community is
+   * used and its launcher is imported once. This never selects an archive.
+   */
+  const launcherProviderForBuild = useCallback(
+    (build: Build): GlobalBackend | null => {
+      const ids = [
+        build.onlineProvider?.id,
+        ...(build.onlineProviders ?? []).map((provider) => provider.id),
+      ].filter((id): id is string => Boolean(id))
+      const candidates: GlobalBackend[] = []
+      for (const id of ids) {
+        // Use the full catalog here, not the live-narrowed card list: a rotating
+        // launcher can still install an older season while live on another one.
+        const provider = providerCatalog.find((entry) => entry.id === id)
+        if (!provider || candidates.some((entry) => entry.id === provider.id)) continue
+        if (!providerOffersBuild(provider, build)) continue
+        candidates.push(provider)
+      }
+      const primary = candidates[0]
+      if (primary && (primary.mode === 'external' || primary.external === true)) {
+        // The season's own online community owns its build. A rotating
+        // third-party launcher must never hijack another community's season.
+        return primary
+      }
+      return (
+        candidates.find(
+          (provider) =>
+            (provider.mode === 'external' || provider.external === true) &&
+            provider.directLaunch !== true &&
+            Boolean(provider.runtime || provider.launcher),
+        ) ??
+        candidates.find(
+          (provider) => provider.mode === 'external' || provider.external === true,
+        ) ??
+        null
+      )
+    },
+    [providerCatalog, providerOffersBuild],
+  )
+
+  /**
+   * What the missing-season button can actually do. A launcher owns every
+   * online season's download; anything unsourced must use Add Build. VAULTED
+   * never fetches a season build itself.
    */
   const downloadModeForBuild = useCallback(
     (build: Build): SeasonDownloadMode => {
-      const providerIds = new Set(
-        [build.onlineProvider?.id, ...(build.onlineProviders ?? []).map((provider) => provider.id)]
-          .filter((id): id is string => Boolean(id)),
-      )
+      if (launcherProviderForBuild(build)) return 'launcher'
+      const providerIds = [
+        build.onlineProvider?.id,
+        ...(build.onlineProviders ?? []).map((provider) => provider.id),
+      ].filter((id): id is string => Boolean(id))
       const gateIds = new Set((build.discordGates ?? []).map((gate) => gate.providerId))
       for (const id of providerIds) {
-        const provider = seasonProviders.find((entry) => entry.id === id)
-        if (!provider) {
-          if (gateIds.has(id)) return 'discord'
-          continue
+        if (!seasonProviders.some((entry) => entry.id === id) && gateIds.has(id)) {
+          return 'discord'
         }
-        if (!providerSupportsBuild(provider, build)) continue
-        if (provider.directLaunch !== true && (provider.runtime || provider.launcher)) {
-          return 'launcher'
-        }
-        if (provider.discordGate || gateIds.has(id)) return 'discord'
       }
       return 'none'
     },
-    [providerSupportsBuild, seasonProviders],
+    [launcherProviderForBuild, seasonProviders],
   )
   const activeDownloadMode: SeasonDownloadMode = activeBuild
     ? downloadModeForBuild(activeBuild)
@@ -1083,16 +1111,34 @@ export default function App() {
   // season: several seasons have more than one Discord community and each has
   // its own invite, launcher and installer.
   const activeCompanionProvider = useMemo(() => {
+    const build = activeBuild
+    if (!build) return null
+    // A missing season is bound to the launcher that will install it, so the
+    // card's Step 1 and the Download button describe the same launcher.
+    if (!installed[build.id]) {
+      const downloadProvider = launcherProviderForBuild(build)
+      if (downloadProvider) return downloadProvider
+    }
+    // An installed season stays with the launcher that supplied its folder;
+    // Play must reopen that launcher, not another season route.
+    if (build.launcherProviderId) {
+      const supplied = seasonProviders.find((entry) => entry.id === build.launcherProviderId)
+      if (supplied && (supplied.mode === 'external' || supplied.external === true)) {
+        return supplied
+      }
+    }
     if (autoGlobalBackend && (autoGlobalBackend.external || autoGlobalBackend.mode === 'external')) {
       return autoGlobalBackend
     }
-    const buildProviderId = activeBuild?.onlineProvider?.id ?? null
+    const buildProviderId = build.onlineProvider?.id ?? null
     if (!buildProviderId) return null
     const matched = seasonProviders.find((provider) => provider.id === buildProviderId) ?? null
-    return matched && activeBuild && providerSupportsBuild(matched, activeBuild) ? matched : null
+    return matched && providerSupportsBuild(matched, build) ? matched : null
   }, [
     activeBuild,
     autoGlobalBackend,
+    installed,
+    launcherProviderForBuild,
     providerSupportsBuild,
     seasonProviders,
   ])
@@ -1149,10 +1195,15 @@ export default function App() {
     activeRuntime?.label ||
     activeCompanionProvider?.label ||
     'Launcher'
+  // A launcher that is not on this PC cannot be signed into. Its Download
+  // button must go to the one-time import, then the launcher owns sign-in.
+  const launcherPresent =
+    activeRuntime?.installed === true || activeLauncher?.installed === true
   const launcherSignInRequired = Boolean(
     activeBuild &&
       !installed[activeBuild.id] &&
       activeLauncherCandidate &&
+      launcherPresent &&
       (launcherAuthPending ||
         (activeLauncherAuth?.hasLauncher === true &&
           activeLauncherAuth.signedIn !== true &&
@@ -2022,6 +2073,21 @@ export default function App() {
       setLaunchFailure({ id: active.buildId, message: payload.message })
       pushToast({ tone: 'error', title: 'Fortnite did not start', description: payload.message })
     })
+    const offAttention = subscribeCompanionPlayAttention((payload) => {
+      const active = externalLauncherRef.current
+      if (!active || active.providerId !== payload.providerId) return
+      // The launcher window is already on screen at its account page. Stop the
+      // card from claiming it is still starting and ask for the sign-in.
+      setPhase('idle')
+      setLaunchStage(null)
+      setLaunchFailure({ id: active.buildId, message: payload.message })
+      pushToast({
+        tone: 'info',
+        title: 'Launcher needs attention',
+        description: payload.message,
+        ttlMs: 20_000,
+      })
+    })
     const offLinked = subscribeCommunityBuildLinked((payload) => {
       const active = externalLauncherRef.current
       if (!active || active.providerId !== payload.providerId) return
@@ -2044,6 +2110,7 @@ export default function App() {
     return () => {
       offStarted()
       offTimeout()
+      offAttention()
       offLinked()
     }
   }, [native, pushToast])
@@ -2225,9 +2292,11 @@ export default function App() {
   )
 
   const rememberInstalledBuild = useCallback(
-    (build: Build, folder = build.path) => {
+    (build: Build, folder = build.path, launcherProviderId?: string) => {
       if (!folder) return
-      void saveProfilesState(withInstalledBuild(profilesRef.current, build, folder)).catch(() => {})
+      void saveProfilesState(
+        withInstalledBuild(profilesRef.current, build, folder, { launcherProviderId }),
+      ).catch(() => {})
     },
     [saveProfilesState],
   )
@@ -2243,18 +2312,36 @@ export default function App() {
 
   /** Merges scan results into profiles.json and the 43 season cards at once. */
   const applyDetectedFolders = useCallback(
-    (folders: string[]): DetectedBuild[] => {
+    (entries: Array<string | LauncherLibraryBuild>): DetectedBuild[] => {
       const best = new Map<string, DetectedBuild>()
-      for (const folder of folders) {
+      for (const entry of entries) {
+        const folder = typeof entry === 'string' ? entry : entry?.folder
+        if (!folder) continue
+        const launcherProviderId =
+          typeof entry === 'string' ? '' : String(entry?.providerId || '').trim()
         const match = matchBuildFromFolder(folder, buildsRef.current, seasonManifest)
         if (!match) continue
+        // Keep the launcher that supplied this exact folder with the season. A
+        // build downloaded in Era must reopen Era, not the season's primary
+        // Omen route. The previously associated launcher wins a tie so a scan
+        // of the other launchers can never steal an existing install.
+        const knownLauncher = profilesRef.current.builds[match.key]?.launcherProviderId || ''
+        const detection: DetectedBuild = launcherProviderId
+          ? { ...match, launcherProviderId }
+          : match
         const current = best.get(match.key)
+        const isKnown = (candidate: DetectedBuild) =>
+          Boolean(candidate.launcherProviderId) &&
+          candidate.launcherProviderId === knownLauncher
         if (
           !current ||
-          match.score > current.score ||
-          (match.score === current.score && match.folder.length < current.folder.length)
+          detection.score > current.score ||
+          (detection.score === current.score &&
+            (isKnown(detection) !== isKnown(current)
+              ? isKnown(detection)
+              : detection.folder.length < current.folder.length))
         ) {
-          best.set(match.key, match)
+          best.set(match.key, detection)
         }
       }
       if (best.size === 0) return []
@@ -2274,10 +2361,13 @@ export default function App() {
         const providerLabel = profileProviderLabelFor(detection.build, nextProfiles)
         const version = detection.version || build.version
         const folderName = folderNameOf(detection.folder)
+        const launcherProviderId =
+          detection.launcherProviderId || profile?.launcherProviderId || ''
         if (
           build.path === detection.folder &&
           build.executable === executable &&
           (build.providerLabel ?? '') === providerLabel &&
+          (build.launcherProviderId ?? '') === launcherProviderId &&
           !build.placeholder &&
           build.version === version &&
           build.folderName === folderName
@@ -2290,6 +2380,7 @@ export default function App() {
           path: detection.folder,
           executable,
           providerLabel,
+          launcherProviderId: launcherProviderId || undefined,
           placeholder: false,
           version,
           folderName,
@@ -2326,9 +2417,9 @@ export default function App() {
     if (!native) return
     let cancelled = false
     const syncLauncherLibraries = () => {
-      void scanLauncherLibraryBuilds().then((folders) => {
-        if (cancelled || folders.length === 0) return
-        applyDetectedFolders(folders)
+      void scanLauncherLibraryBuilds().then((launcherBuilds) => {
+        if (cancelled || launcherBuilds.length === 0) return
+        applyDetectedFolders(launcherBuilds)
       })
     }
     syncLauncherLibraries()
@@ -2779,8 +2870,9 @@ export default function App() {
   )
 
   /**
-   * Hand a season to its wired launcher. The launcher owns the download; this
-   * only adopts the folder once its client appears. No archive is fetched.
+   * A season install is owned by its wired launcher: open its own download
+   * window, then adopt the exact folder that launcher installs. VAULTED never
+   * fetches the build itself.
    */
   const beginLauncherInstall = useCallback(
     async (
@@ -2790,8 +2882,8 @@ export default function App() {
     ) => {
       const key = artKeyFor(build.season) ?? build.id
       const source = seasonManifest[key]
-      const provider = seasonProviders.find((entry) => entry.id === providerId)
-      if (!provider || !providerSupportsBuild(provider, build)) {
+      const provider = providerCatalog.find((entry) => entry.id === providerId)
+      if (!provider || !providerOffersBuild(provider, build)) {
         setDialogOpen(true)
         pushToast({
           tone: 'info',
@@ -2844,8 +2936,10 @@ export default function App() {
           // current build. Never adopt that folder as this card: check the real
           // client version before marking the season installed.
           const expectedVersion = source?.buildVersion || build.version
-          let detectedVersion = ''
-          if (typeof window.arc?.detectBuildVersion === 'function') {
+          // The handoff returns the version it adopted from the launcher's own
+          // library; only probe the folder when it could not report one.
+          let detectedVersion = result.buildVersion || ''
+          if (!detectedVersion && typeof window.arc?.detectBuildVersion === 'function') {
             try {
               detectedVersion = String(
                 (await window.arc.detectBuildVersion(result.folder))?.version || '',
@@ -2875,10 +2969,14 @@ export default function App() {
             path: result.folder,
             folderName: parsed.folderName,
             version:
+              result.buildVersion ||
               source?.buildVersion ||
               (parsed.version !== 'unknown' ? parsed.version : build.version),
             season: parsed.season.known ? parsed.season : build.season,
             placeholder: false,
+            // Play must reopen the launcher whose library supplied this exact
+            // folder, not whichever provider is merely first for the season.
+            launcherProviderId: providerId,
           }
           setBuilds((prev) =>
             prev.map((item) =>
@@ -2888,7 +2986,7 @@ export default function App() {
           setInstalled((prev) => ({ ...prev, [build.id]: true }))
           requestedDiskSizes.current.delete(result.folder)
           setActiveId(build.id)
-          rememberInstalledBuild(downloaded, result.folder)
+          rememberInstalledBuild(downloaded, result.folder, providerId)
           pushToast({
             tone: 'success',
             title: 'Launcher download complete',
@@ -2910,7 +3008,7 @@ export default function App() {
         pushToast({
           tone: 'info',
           title: `${result.label} opened`,
-          description: `Download ${build.season.label} in ${result.label}. VAULTED is watching the selected folder and will add it when the client finishes.`,
+          description: `Download ${build.season.label} in ${result.label}. VAULTED is watching that launcher's library and adopts the exact build when the download finishes.`,
           ttlMs: 30_000,
         })
       } catch (error) {
@@ -2925,7 +3023,7 @@ export default function App() {
           return next
         })
       }
-      }, [providerSupportsBuild, pushToast, rememberInstalledBuild, seasonManifest, seasonProviders],
+      }, [providerCatalog, providerOffersBuild, pushToast, rememberInstalledBuild, seasonManifest],
   )
 
   const requestDownload = useCallback(
@@ -2977,7 +3075,8 @@ export default function App() {
 
       // A season install is a launcher download, never a VAULTED archive.
       // The provider's own window owns its account, build picker and transfer;
-      // main watches the target folder and adopts the finished client.
+      // main watches both the season folder and that launcher's own library,
+      // then adopts the exact finished client.
       const providerId = options.providerId || build.onlineProvider?.id || ''
       const provider = providerCatalog.find((entry) => entry.id === providerId)
       if (!providerId || !provider) {
@@ -3002,6 +3101,49 @@ export default function App() {
   )
 
   /**
+   * Discord communities distribute their launcher through the community. When
+   * VAULTED has no official installer for it, the player imports that launcher
+   * once; the launcher then owns this season's download.
+   */
+  const ensureSeasonLauncher = useCallback(
+    async (provider: GlobalBackend, build: Build): Promise<boolean> => {
+      const isCommunityLauncher =
+        (provider.mode === 'external' || provider.external === true) &&
+        !provider.runtime
+      if (!isCommunityLauncher) return true
+      // The catalog carries generic launcher metadata for every Discord
+      // community, so metadata alone does not mean a launcher is on this PC.
+      // Check the imported record and the documented install locations first.
+      const status = await fetchCommunityLauncherStatus(provider.id)
+      if (status?.installed) return true
+      const detected = await detectProviderLauncher(provider.id)
+      if (detected?.installed) return true
+      pushToast({
+        tone: 'info',
+        title: `Add ${provider.label} once`,
+        description: `Select the ${provider.label} launcher you downloaded from its Discord. VAULTED scans it, then it downloads ${build.season.label}.`,
+        ttlMs: 30_000,
+      })
+      const file = await pickCommunityLauncherFile()
+      if (!file) return false
+      pushToast({
+        tone: 'info',
+        title: `Verifying ${provider.label}…`,
+        description: 'Windows Defender scans the launcher before VAULTED will use it.',
+        ttlMs: 30_000,
+      })
+      await importCommunityLauncherFile(provider.id, file)
+      pushToast({
+        tone: 'success',
+        title: `${provider.label} ready`,
+        description: `${build.season.label} will download in ${provider.label}.`,
+      })
+      return true
+    },
+    [pushToast],
+  )
+
+  /**
    * The only entry point allowed to start a multi-gigabyte season install.
    * Every season is handed to its wired launcher, which owns its account and
    * download. VAULTED never fetches a season archive and never runs a local
@@ -3020,15 +3162,20 @@ export default function App() {
       })
       return
     }
-    const providerId = activeCompanionProvider?.id || build.onlineProvider?.id || ''
     const provider =
+      launcherProviderForBuild(build) ??
       activeCompanionProvider ??
-      providerCatalog.find((entry) => entry.id === providerId) ??
+      providerCatalog.find((entry) => entry.id === build.onlineProvider?.id) ??
       null
-    // A community launcher may be discovered from Downloads instead of
-    // shipping runtime metadata. Direct-launch communities have no window to
-    // sign in to and are not launcher downloads.
-    const hasLauncher = Boolean(provider) && provider?.directLaunch !== true
+    const providerId = provider?.id || build.onlineProvider?.id || ''
+    // Every external community can hand this season to its launcher; the
+    // launcher owns its account, build picker and download. A Discord community
+    // without official installer metadata imports its launcher once.
+    const hasLauncher =
+      Boolean(provider) &&
+      (provider?.mode === 'external' ||
+        provider?.external === true ||
+        Boolean(provider?.runtime || provider?.launcher))
     if (!providerId || !provider || !hasLauncher) {
       // Discord-only providers have no launcher window. Their community is the
       // download path, so open exactly that invite instead of a dead button.
@@ -3072,6 +3219,20 @@ export default function App() {
       return
     }
     void (async () => {
+      let launcherReady = false
+      try {
+        launcherReady = await ensureSeasonLauncher(provider, build)
+      } catch (error) {
+        pushToast({
+          tone: 'error',
+          title: `${provider.label} could not be imported`,
+          description: nativeMessage(
+            error instanceof Error ? error.message : `Import ${provider.label} and try again.`,
+          ),
+        })
+        return
+      }
+      if (!launcherReady) return
       try {
         const status = await checkLauncherAuth(providerId)
         if (
@@ -3102,6 +3263,8 @@ export default function App() {
     activeBuild,
     activeCompanionProvider,
     activeDownloadMode,
+    ensureSeasonLauncher,
+    launcherProviderForBuild,
     providerCatalog,
     pushToast,
     requestDownload,
@@ -3320,10 +3483,27 @@ export default function App() {
     }
     // A live build is updated by its launcher, not by a VAULTED archive. Native
     // providers with a chunk manifest still use their signed sync path.
-    const provider = providerCatalog.find((entry) => entry.id === providerId) ?? null
-    const hasLauncher = Boolean(provider) && provider?.directLaunch !== true
+    const provider = launcherProviderForBuild(build) ?? providerCatalog.find((entry) => entry.id === providerId) ?? null
+    const hasLauncher =
+      Boolean(provider) &&
+      (provider?.mode === 'external' ||
+        provider?.external === true ||
+        Boolean(provider?.runtime || provider?.launcher))
     if (hasLauncher && provider) {
-      void beginLauncherInstall(build, provider.id, { launchAfter: true })
+      void (async () => {
+        try {
+          if (!(await ensureSeasonLauncher(provider, build))) return
+          await beginLauncherInstall(build, provider.id, { launchAfter: true })
+        } catch (error) {
+          pushToast({
+            tone: 'error',
+            title: `${provider.label} could not be prepared`,
+            description: nativeMessage(
+              error instanceof Error ? error.message : `Import ${provider.label} and try again.`,
+            ),
+          })
+        }
+      })()
       return
     }
     if (source?.providerBuild) {
@@ -3344,6 +3524,8 @@ export default function App() {
     activeBuildIssue,
     beginLauncherInstall,
     beginProviderSync,
+    ensureSeasonLauncher,
+    launcherProviderForBuild,
     providerCatalog,
     pushToast,
     seasonManifest,
@@ -3367,9 +3549,16 @@ export default function App() {
       })
       return
     }
-    const providerId = build.onlineProvider?.id || ''
-    const provider = providerCatalog.find((entry) => entry.id === providerId) ?? null
-    const hasLauncher = Boolean(provider) && provider?.directLaunch !== true
+    const provider =
+      launcherProviderForBuild(build) ??
+      providerCatalog.find((entry) => entry.id === build.onlineProvider?.id) ??
+      null
+    const providerId = provider?.id || ''
+    const hasLauncher =
+      Boolean(provider) &&
+      (provider?.mode === 'external' ||
+        provider?.external === true ||
+        Boolean(provider?.runtime || provider?.launcher))
     if (!providerId || !provider || !hasLauncher) {
       pushToast({
         tone: 'error',
@@ -3378,8 +3567,29 @@ export default function App() {
       })
       return
     }
-    void beginLauncherInstall(build, providerId)
-  }, [activeBuild, beginLauncherInstall, downloadModeForBuild, providerCatalog, pushToast])
+    void (async () => {
+      try {
+        if (!(await ensureSeasonLauncher(provider, build))) return
+        await beginLauncherInstall(build, providerId)
+      } catch (error) {
+        pushToast({
+          tone: 'error',
+          title: `${provider.label} could not be prepared`,
+          description: nativeMessage(
+            error instanceof Error ? error.message : `Import ${provider.label} and try again.`,
+          ),
+        })
+      }
+    })()
+  }, [
+    activeBuild,
+    beginLauncherInstall,
+    downloadModeForBuild,
+    ensureSeasonLauncher,
+    launcherProviderForBuild,
+    providerCatalog,
+    pushToast,
+  ])
 
   /**
    * Retrac owns its signed Alea client and launcher. Every Retrac handoff,
@@ -3744,13 +3954,27 @@ export default function App() {
           }
           if (result.tracked && result.pid) {
             setExternalLauncher({ providerId: provider.id, buildId: build.id, pid: result.pid })
-            setRunningId(build.id)
-            setHostedLobby(null)
             shop.sets.recordLaunch(build.id)
+            if (result.signInRequired === true) {
+              // The launcher is open on its own account page. It must not look
+              // like Fortnite is starting; the player finishes the sign-in and
+              // presses Play again.
+              setPhase('idle')
+              setLaunchStage(null)
+              const message = `Sign in to ${provider.label} in the window that just opened, then press Play again.`
+              setLaunchFailure({ id: build.id, message })
+              pushToast({
+                tone: 'info',
+                title: `Sign in to ${provider.label}`,
+                description: message,
+                ttlMs: 20_000,
+              })
+              return false
+            }
             if (result.waitingForGame === true) {
               // Main selects this exact downloaded build in the launcher and
               // presses its own Play. Stay on "Starting…" until the real
-              // client process exists, then the launcher is hidden again.
+              // client process exists; the tracked launcher keeps Stop reachable.
               setPhase('launching')
               setLaunchStage(`Starting ${provider.label} ${build.version}…`)
               pushToast({
@@ -3763,6 +3987,8 @@ export default function App() {
               })
               return true
             }
+            setRunningId(build.id)
+            setHostedLobby(null)
             setPhase('running')
             setLaunchStage(null)
           }
@@ -4054,6 +4280,31 @@ export default function App() {
       // locally installed build: the provider handles its own sign-in/install.
       if (externalChoice) {
         await startOnlineProvider(build, externalChoice)
+        return
+      }
+      // A season downloaded inside a companion launcher stays tied to that
+      // launcher. Opening the season's primary project instead would start a
+      // different launcher whose library does not contain this exact build.
+      const suppliedLauncher = (() => {
+        if (join || selectedValue || options.forceProviderId) return null
+        const providerId = build.launcherProviderId || ''
+        if (!providerId) return null
+        const provider = seasonProviders.find((entry) => entry.id === providerId)
+        if (!provider || provider.mode !== 'external') return null
+        // Retrac has its own version-checked, PID-tracked launch path below.
+        if (provider.id === 'retrac-official') return null
+        return provider
+      })()
+      if (suppliedLauncher) {
+        if (installed[build.id] !== true) {
+          pushToast({
+            tone: 'info',
+            title: 'Install Season first',
+            description: `Press Install Season to download ${build.season.label}.`,
+          })
+          return
+        }
+        await startOnlineProvider(build, suppliedLauncher)
         return
       }
       // A season whose only remote route is a companion project must open that
@@ -4965,7 +5216,7 @@ export default function App() {
 
     // Stop is one action for every route: close the game, the tracked client
     // tree, the season's companion launcher, and this renderer's session state.
-    if (runningId === build.id) {
+    if (runningId === build.id || externalLauncher?.buildId === build.id) {
       const providerId =
         externalLauncher?.buildId === build.id ? externalLauncher.providerId : undefined
       const launcherPid =
@@ -5008,10 +5259,18 @@ export default function App() {
     // No Discord verification step exists: a community season goes straight to
     // its own launcher, which main discovers/adopts and opens for sign-in.
 
-    // External companions own their own install and matchmaking. A launcher
-    // that declares a runtime must be installed before the season download;
-    // once it is ready, Download Season becomes the next card action.
-    if (autoGlobalBackend && (autoGlobalBackend.mode === 'external' || autoGlobalBackend.external)) {
+    // External companions own their own install and matchmaking. Play must
+    // reopen the launcher that supplied this exact folder (the card's
+    // "Hosted by …" project), not whichever backend Auto would pick today.
+    // Retrac keeps its own version-checked CLI path below.
+    const playBackend =
+      [activeCompanionProvider, autoGlobalBackend].find(
+        (provider): provider is GlobalBackend =>
+          Boolean(provider) &&
+          provider!.id !== 'retrac-official' &&
+          (provider!.mode === 'external' || provider!.external === true),
+      ) ?? null
+    if (playBackend) {
       // Every online season needs its real Fortnite build on this PC before any
       // launcher opens. The provider runtime, its DLLs and the launcher are
       // staged first; the launcher then downloads the season itself.
@@ -5031,7 +5290,7 @@ export default function App() {
           return
         }
       }
-      await startOnlineProvider(build, autoGlobalBackend)
+      await startOnlineProvider(build, playBackend)
       return
     }
 
@@ -5053,6 +5312,7 @@ export default function App() {
     await startBuild(build, undefined, { promptOnEmpty: true })
   }, [
     activeBuild,
+    activeCompanionProvider,
     activeDiscordGate,
     activeRuntime,
     autoGlobalBackend,
@@ -5721,37 +5981,6 @@ export default function App() {
     session,
   ])
 
-  const checkForUpdates = useCallback(async () => {
-    if (!window.arc?.checkUpdates) return
-    setUpdateState({ state: 'checking' })
-    try {
-      const result = await window.arc.checkUpdates()
-      const currentVersion = result?.currentVersion || APP_VERSION
-      if (result?.version && compareVersions(result.version, currentVersion) > 0) {
-        setUpdateState({ state: 'available', message: `v${result.version} available — download in Settings.` })
-      } else {
-        setUpdateState({ state: 'current', message: `You're on the newest version (v${currentVersion}).` })
-      }
-    } catch {
-      setUpdateState({ state: 'error', message: 'Could not reach the update feed.' })
-    }
-  }, [])
-
-  const downloadUpdate = useCallback(async () => {
-    if (!window.arc?.downloadUpdate) return
-    setUpdateState({ state: 'available', message: 'Downloading update…' })
-    try {
-      const result = await window.arc.downloadUpdate()
-      if (!result?.ok) {
-        setUpdateState({ state: 'error', message: result?.error || 'Update download failed.' })
-      }
-    } catch (error) {
-      setUpdateState({ state: 'error', message: error instanceof Error ? error.message : 'Update download failed.' })
-    }
-  }, [])
-
-  // the main process checks on launch and every 30 minutes, then installs
-
   const activeState: BuildState = !activeBuild
     ? 'missing'
     : runningId === activeBuild.id
@@ -5896,11 +6125,6 @@ export default function App() {
               detectedBuildCount={readySeasonCount}
               onPickDefaultBuildsRoot={handlePickDefaultBuildsRoot}
               appVersion={APP_VERSION}
-              updateState={updateState}
-              updateReady={updateReady}
-              onCheckUpdates={() => void checkForUpdates()}
-              onDownloadUpdate={() => void downloadUpdate()}
-              onRestartToUpdate={() => void window.arc?.installUpdate?.()}
               launcherScan={launcherScan}
               launcherScanBusy={launcherScanBusy}
               onVerifyLaunchers={() => void verifyLaunchers()}
@@ -5955,6 +6179,9 @@ export default function App() {
                 key={`${activeBuild?.id ?? 'no-active-build'}:${drawerOpen ? 'library' : 'card'}`}
                 build={activeBuild}
                 state={activeState}
+                externalLauncherActive={Boolean(
+                  activeBuild && externalLauncher?.buildId === activeBuild.id,
+                )}
                 download={activeBuild ? downloads[activeBuild.id] ?? null : null}
                 playMode={activePlayMode}
                 autoServer={activeServerRoute?.exactServer ?? null}

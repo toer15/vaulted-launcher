@@ -58,6 +58,8 @@ import type {
 interface ActiveBuildCardProps {
   build: Build | null
   state: BuildState
+  /** A tracked companion launcher is open and Fortnite has not started yet. */
+  externalLauncherActive?: boolean
   download: DownloadState | null
   /** shared live online state for this season */
   playMode?: SeasonPlayMode
@@ -371,6 +373,7 @@ export function ActiveBuildCard({
   onLocateFolder,
   onOpenFolder,
   onLogout,
+  externalLauncherActive = false,
   onPrimary,
   onPauseDownload,
   onCancelDownload,
@@ -426,15 +429,29 @@ export function ActiveBuildCard({
     autoGlobalBackend &&
       (autoGlobalBackend.mode === 'external' || autoGlobalBackend.external),
   )
+  // A launcher-backed season owns its own account. Showing "Sign in to Play"
+  // while the card already says "Signed in to Hestia Launcher" (or hiding
+  // Download Season behind a VAULTED account) is contradictory: Play reveals
+  // the launcher's own sign-in when it needs it.
+  const launcherOwnsPlay = Boolean(
+    isOnlineProvider ||
+      build.launcherProviderId ||
+      downloadMode === 'launcher' ||
+      launcherDetected ||
+      launcherAccountLabel ||
+      (autoGlobalBackend && (autoGlobalBackend.mode === 'external' || autoGlobalBackend.external)),
+  )
   const requiresSignIn =
     !archived &&
     !officialExternal &&
+    !launcherOwnsPlay &&
     signedOut &&
     ['missing', 'paused', 'ready', 'error'].includes(state)
   // Only offer the account prompt for an installed season. A missing build
   // still uses the normal Download path, then asks for the account before Play.
   const accountConnectRequired = Boolean(
     !archived &&
+      !launcherOwnsPlay &&
       accountAuthRequired &&
       accountSignedIn === false &&
       isInstalled &&
@@ -732,6 +749,18 @@ export function ActiveBuildCard({
         }
       : null
 
+  // The launcher is open but the game is not running yet. Keep Stop reachable
+  // instead of reporting a Fortnite session that main has not observed.
+  const externalWaitingStop =
+    externalLauncherActive && state === 'launching'
+      ? {
+          label: 'Stop',
+          icon: X,
+          background: 'linear-gradient(120deg, #f43f5e, #b91c1c)',
+          glow: 'rgba(244,63,94,0.55)',
+        }
+      : null
+
   const primary = archived
     ? statePrimary
     : onlineUnavailableForPlay || downloadPausedOffline
@@ -778,8 +807,9 @@ export function ActiveBuildCard({
           background: 'linear-gradient(120deg, #4b5563, #374151)',
           glow: 'rgba(75,85,99,0.35)',
         }
-      : externalStart ?? statePrimary
-  const primaryBusy = busy && !requiresSignIn && !accountConnectRequired
+      : externalWaitingStop ?? externalStart ?? statePrimary
+  const primaryBusy =
+    busy && !externalWaitingStop && !requiresSignIn && !accountConnectRequired
   const primaryDisabled =
     archived ||
     onlineUnavailableForPlay ||
@@ -787,7 +817,7 @@ export function ActiveBuildCard({
     (!requiresSignIn &&
       !accountConnectRequired &&
       !discordSetupLocked &&
-      (busy ||
+      ((busy && !externalWaitingStop) ||
         (state === 'missing' &&
           !hasDownloadSource &&
           !addExistingBuild &&
