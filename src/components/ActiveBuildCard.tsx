@@ -500,7 +500,10 @@ export function ActiveBuildCard({
       state === 'missing' &&
       discordSetupEligible &&
       !discordGateVerified &&
-      !launcherDetected,
+      !launcherDetected &&
+      // A real archive never needs Discord verification: VAULTED installs it
+      // itself. Only a build with no source at all still points at the server.
+      !hasDownloadSource,
   )
   const companionSeason = externalHero || runtimeRequired || discordSetupEligible
   const stepOneComplete = runtimeRequired ? runtimeReady : Boolean(discordGateVerified || launcherDetected)
@@ -838,13 +841,13 @@ export function ActiveBuildCard({
         : discordSetupEligible
         ? requiresSignIn
           ? 'Step 2 — sign in to unlock the season install.'
-          : `Step 2 — Install Season downloads ${season.label}, then Start opens it.`
+          : `Download Season installs the exact ${season.label} build${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}, then Play opens ${autoGlobalBackend?.label || 'its community launcher'}.`
       : externalHero
       ? requiresSignIn
         ? 'Step 2 — sign in to unlock the season install.'
         : runtimeRequired && !runtimeReady
           ? `Step 1 — install ${runtimeLabel} to unlock the season download.`
-          : `Step 2 — Install Season downloads ${season.label}, then Start opens it.`
+          : `Download Season installs the exact ${season.label} build${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}, then Play opens ${autoGlobalBackend?.label || 'its community launcher'}.`
       : officialExternal
       ? runtimeRequired && !runtime?.installed
         ? `Step 1 — install ${runtimeLabel} to unlock the season download.`
@@ -1668,7 +1671,7 @@ export function ActiveBuildCard({
                             <span>
                               {discordDownload
                                 ? 'Get build in Discord'
-                                : discordSetupEligible || (runtimeRequired && runtimeReady)
+                                : runtimeRequired && runtimeReady
                                   ? 'Install Season'
                                   : 'Download Season'}
                               {!discordDownload && downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}
@@ -1677,7 +1680,7 @@ export function ActiveBuildCard({
                         )}
                       </div>
 
-                      {(runtimeRequired || discordSetupEligible) && (
+                      {(runtimeRequired || discordSetupLocked) && (
                         <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.1em]">
                           <span className={stepOneComplete ? 'text-emerald-300' : 'text-fog'}>
                             1 · {runtimeRequired ? 'Runtime' : 'Discord'}

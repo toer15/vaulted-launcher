@@ -338,6 +338,20 @@ export function applyProfilesToBuilds(builds: Build[], profiles: ProfilesFile): 
   return { builds: changed ? next : builds, installed, changed }
 }
 
+/**
+ * The launcher project a provider id belongs to. A season-specific route such
+ * as `era-season-1` and its official entry `era-official` are the same launcher
+ * app, so a library scan must never steal an install from the route that
+ * actually supplied it.
+ */
+function launcherFamily(id: string | undefined): string {
+  return String(id || '')
+    .trim()
+    .toLowerCase()
+    .replace(/-official$/, '')
+    .replace(/-(?:season-)?\d+$/, '')
+}
+
 /** Adds every newly detected folder to profiles.json, preserving per-card exe overrides. */
 export function withDetectedBuilds(profiles: ProfilesFile, detections: DetectedBuild[]): ProfilesFile {
   if (detections.length === 0) return profiles
@@ -351,13 +365,25 @@ export function withDetectedBuilds(profiles: ProfilesFile, detections: DetectedB
     const sameFolder =
       normalizeProfilePath(existing?.buildFolderPath || '') ===
       normalizeProfilePath(detection.folder)
+    const existingLauncher = existing?.launcherProviderId || ''
+    const detectedLauncher = detection.launcherProviderId || ''
+    // Play must keep opening the launcher that supplied this exact folder.
+    // A scan of the same project's other catalog entry (era-season-1 vs
+    // era-official) is not a different launcher and may not replace it. A
+    // different folder with no launcher clears the old association.
+    const keepExistingLauncher =
+      Boolean(existingLauncher) &&
+      (detectedLauncher
+        ? sameFolder && launcherFamily(existingLauncher) === launcherFamily(detectedLauncher)
+        : sameFolder)
     builds[detection.key] = {
       seasonId: detection.key,
       buildFolderPath: detection.folder,
       executablePath: existing?.executablePath ?? null,
       providerLabel: existing?.providerLabel ?? '',
-      launcherProviderId:
-        detection.launcherProviderId || (sameFolder ? existing?.launcherProviderId : undefined),
+      launcherProviderId: keepExistingLauncher
+        ? existingLauncher
+        : detectedLauncher || undefined,
       isInstalled: true,
       version: detection.version || existing?.version,
       label: detection.label || existing?.label,

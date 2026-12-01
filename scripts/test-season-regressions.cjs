@@ -438,10 +438,9 @@ function testWorkingSeasons() {
   }
   // Era's verified catalog covers Seasons 1, 8 and 9 even when its live season
   // is currently Chapter 1 Season 6. Season 1 leads through Era's verified
-  // Discord community route, which opens Era's own launcher for the 1.10
-  // build; Era stays behind it as the rotating official fallback. Seasons 8
-  // and 9 keep the launcher mapping so Download Season has a real handoff
-  // instead of an archive or a dead button.
+  // Discord community route, which installs the exact 1.10 build and hands it
+  // to Era's launcher; Era stays behind it as the rotating official fallback.
+  // Seasons 8 and 9 keep the mapping for the season Era is actually live on.
   const ch1s1Routes = [...new Set(routeIds(season('ch1-s1')))]
   assert.deepEqual(
     ch1s1Routes,
@@ -996,8 +995,9 @@ function testOnlineRoutes() {
     )
     assert.ok(['deeplink', 'embedded_web', 'oauth'].includes(provider.auth))
   }
-  // Every online season downloads its real Fortnite season build inside
-  // VAULTED. No launcher "owns" its builds and skips that archive any more.
+  // Every online season installs its real Fortnite season build. An official
+  // launcher with a build API fetches its own; verified communities and
+  // EZFN/Stellar use their exact official build archive.
   const retracCatalog = providerCatalog().find((entry) => entry.id === 'retrac-official')
   assert.equal('ownsBuild' in (retracCatalog?.runtime || {}), false)
   assert.ok(
@@ -1710,6 +1710,333 @@ function testEraAddsChapter1Season1Route() {
   assert.equal(eraSeason1.liveSeason, undefined, 'era-season-1 is pinned to Season 1')
 }
 
+function testDiscordSeasonDownloadsItsExactArchive() {
+  // Chapter 1 Season 1's host is Era's Discord community. Era's launcher only
+  // advertises its rotating live build (6.21), so Download Season must fetch
+  // the exact 1.10 archive and then hand that folder to Era for Play.
+  const app = read('src/App.tsx')
+  const card = read('src/components/ActiveBuildCard.tsx')
+  const ch1s1 = season('ch1-s1')
+  assert.equal(ch1s1.version, '1.10')
+  assert.match(ch1s1.downloadUrl, /1\.10-Cert-CL-3790078/)
+  const eraSeason1 = providerCatalog().find((entry) => entry.id === 'era-season-1')
+  assert.ok(eraSeason1, 'Era Season 1 must stay in the catalog')
+  assert.equal(providerRuntimeMetadata('era-season-1'), null, 'Era Season 1 has no build downloader')
+  assert.equal(eraSeason1.directLaunch, true)
+
+  // The install chooses the archive whenever its launcher cannot supply the
+  // build: no runtime metadata, or a rotating launcher on another season.
+  assert.match(
+    app,
+    /const route = seasonInstallRoute\(installProvider, key, source\)/,
+    'Download Season must use the shared install-route policy',
+  )
+  assert.match(app, /requestDownload\(build, \{ explicit: true, providerId, mode: 'launcher' \}\)/)
+  assert.equal(
+    /requestDownload\(build, \{ explicit: true, providerId \}\)/.test(app),
+    false,
+    'every explicit install must name archive or launcher instead of relying on a default',
+  )
+  assert.match(app, /mode: 'archive'/)
+  assert.match(app, /buildVersion: source\.buildVersion \|\| undefined/)
+  // The verified downloader records the folder and its launcher, so Play is
+  // still there after a restart instead of the card falling back to Download.
+  assert.match(app, /rememberInstalledBuild\(downloaded, result\.folder, launcherProviderId\)/)
+  assert.match(
+    app,
+    /setInstalled\(\(prev\) => \(\{ \.\.\.prev, \[build\.id\]: Boolean\(result\.executable\) \}\)\)/,
+  )
+  // After the unpack, main starts the community launcher whose folder it is.
+  assert.match(read('electron/main.cjs'), /startCompanionDownload\(\s*providerId,/)
+  // Play hands the exact installed folder and executable to that launcher, so
+  // Era adds the 1.10 tree instead of an empty season folder.
+  assert.match(
+    app,
+    /window\.arc\.openProviderLauncher\(\s*provider\.id,\s*companionLaunchPayload\(build\)/,
+    'Play must hand the installed folder and executable to the supplying launcher',
+  )
+  assert.match(
+    app,
+    /!isManagedBuild\(build\) \|\| isCustomExecutable\(customExecutable, ownExecutable\)/,
+    'Verify & Repair must stay available for a managed install',
+  )
+  // The card's missing state names the real season download.
+  assert.match(card, /label: `Download \$\{season\.label\}/)
+
+  // Every Discord-only primary route keeps a real archive to install. Season 1
+  // is not special-cased: Omen, ARC, SunSet, VEX, VYNX, BlueOG, Glow and
+  // Rewind take the exact same download path through their own host.
+  for (const id of [
+    'ch1-s1',
+    'ch1-s3',
+    'ch1-s4',
+    'ch1-s5',
+    'ch1-s7',
+    'ch2-s1',
+    'ch3-s1',
+    'ch4-s4',
+    'ch5-s1',
+  ]) {
+    const value = season(id)
+    assert.ok(value.downloadUrl, `${id} must keep a real archive for its Discord host`)
+    const primaryId = value.onlineProvider?.id
+    assert.ok(primaryId, `${id} must keep its host provider`)
+    assert.equal(
+      providerRuntimeMetadata(primaryId),
+      null,
+      `${id} must not pretend its Discord host ships a build downloader`,
+    )
+  }
+}
+
+/** Load a real TypeScript helper so a test checks behavior, not source text. */
+function requireTypeScriptModule(relativePath) {
+  const ts = require('typescript')
+  const previous = require.extensions['.ts']
+  require.extensions['.ts'] = (module, filename) => {
+    const output = ts.transpileModule(fs.readFileSync(filename, 'utf8'), {
+      compilerOptions: {
+        module: ts.ModuleKind.CommonJS,
+        target: ts.ScriptTarget.ES2020,
+      },
+      fileName: filename,
+    }).outputText
+    module._compile(output, filename)
+  }
+  try {
+    return require(relativePath)
+  } finally {
+    if (previous) require.extensions['.ts'] = previous
+    else delete require.extensions['.ts']
+  }
+}
+
+function testCompanionLaunchPayload() {
+  const { companionLaunchPayload, isCustomExecutable } = requireTypeScriptModule(
+    '../src/lib/companionLaunch.ts',
+  )
+  const folder =
+    'C:\\Users\\tommy\\AppData\\Roaming\\VAULTED Launcher\\builds\\ch1-s1\\1.10-Cert-CL-3790078\\Fortnite\\Fortnite'
+  const executable = `${folder}\\FortniteGame\\Binaries\\Win64\\FortniteClient-Win64-Shipping.exe`
+  const build = {
+    id: 'ch1-s1',
+    version: '1.10',
+    path: folder,
+    executable,
+    season: { label: 'Chapter 1 Season 1' },
+  }
+  assert.deepEqual(
+    companionLaunchPayload(build),
+    {
+      version: '1.10',
+      gameVersion: '1.10',
+      name: 'Chapter 1 Season 1',
+      folder,
+      executable,
+    },
+    'Play must hand the exact nested 1.10 folder and its client to Era',
+  )
+  assert.equal(companionLaunchPayload({ ...build, executable: '' }), undefined)
+  assert.equal(companionLaunchPayload({ ...build, path: '' }), undefined)
+  // Verify & Repair must stay available on a normal managed install, whose
+  // profile records the same client, and only defer to a real override.
+  assert.equal(isCustomExecutable(executable, executable), false)
+  assert.equal(isCustomExecutable(executable.replace(/\\/g, '/'), executable), false)
+  assert.equal(isCustomExecutable('C:\\Other\\Fortnite.exe', executable), true)
+  assert.equal(isCustomExecutable('', executable), false)
+  assert.equal(isCustomExecutable(executable, ''), true)
+}
+
+function testInstallRoutePolicy() {
+  const { seasonInstallRoute } = requireTypeScriptModule('../src/lib/installRoute.ts')
+    const archive = { downloadUrl: 'https://archive.example/build.7z' }
+    const discord = {
+      id: 'era-season-1',
+      mode: 'external',
+      external: true,
+      directLaunch: true,
+      communityVerified: true,
+    }
+    const rotating = {
+      id: 'era-official',
+      mode: 'external',
+      external: true,
+      runtime: { label: 'Era' },
+      liveSeason: 'ch1-s',
+      live: { online: true, liveSeasonId: 'ch1-s6' },
+    }
+    const pinned = {
+      id: 'retrac-official',
+      mode: 'external',
+      external: true,
+      runtime: { label: 'Retrac' },
+    }
+    const runtimeNoLive = {
+      id: 'hestia-official',
+      mode: 'external',
+      external: true,
+      runtime: { label: 'Hestia' },
+    }
+    assert.equal(
+      seasonInstallRoute(discord, 'ch1-s1', archive),
+      'archive',
+      'a Discord season installs its exact archive',
+    )
+    assert.equal(
+      seasonInstallRoute(rotating, 'ch1-s1', archive),
+      'none',
+      'a launcher live on another season cannot install an old build',
+    )
+    assert.equal(
+      seasonInstallRoute(rotating, 'ch1-s6', archive),
+      'launcher',
+      'the live season uses its own launcher',
+    )
+    assert.equal(
+      seasonInstallRoute({ ...rotating, live: undefined }, 'ch1-s6', archive),
+      'none',
+      'an unconfirmed live state must not download a build the launcher cannot use',
+    )
+    assert.equal(
+      seasonInstallRoute(pinned, 'ch2-s4', archive),
+      'launcher',
+      'a pinned official launcher uses its own installer',
+    )
+    assert.equal(
+      seasonInstallRoute(runtimeNoLive, 'ch1-s2', archive),
+      'launcher',
+      'a launcher with a fixed build uses its own installer',
+    )
+    assert.equal(seasonInstallRoute(null, 'ch1-s4', archive), 'archive')
+    assert.equal(seasonInstallRoute(null, 'ch1-s4', null), 'none')
+    assert.equal(
+      seasonInstallRoute(discord, 'ch1-s1', { providerBuild: { buildId: 'b' } }),
+      'provider',
+      'a provider-managed build syncs instead of archiving',
+    )
+    assert.equal(
+      seasonInstallRoute(rotating, 'ch1-s6', { providerBuild: { buildId: 'b' } }),
+      'provider',
+    )
+
+    // EZFN and Stellar publish their exact 12.41 build as a launcher archive,
+    // not as a VAULTED manifest. Download Season fetches that official build
+    // and their native online client launches it; it never points at localhost.
+    const native = {
+      id: 'ezfn',
+      mode: 'global_live',
+      auth: 'embedded_web',
+      global: true,
+    }
+    assert.equal(
+      seasonInstallRoute(native, 'ch2-s2', archive),
+      'archive',
+      'EZFN must download its exact official 12.41 build',
+    )
+    assert.equal(
+      seasonInstallRoute({ ...native, id: 'stellar', auth: 'deeplink' }, 'ch2-s2', archive),
+      'archive',
+      'Stellar must download its exact official 12.41 build',
+    )
+}
+
+/**
+ * The capability split the cards depend on: official launchers with a build
+ * API download their own build, while verified hosted communities and EZFN/
+ * Stellar download the exact official archive VAULTED then hands to their
+ * online launcher. A local/self-hosted route is never selected.
+ */
+function testBuildDownloadOwnership() {
+  const { seasonInstallRoute } = requireTypeScriptModule('../src/lib/installRoute.ts')
+  const sources = { downloadUrl: 'https://archive.example/build.7z' }
+  const catalog = new Map(providerCatalog().map((provider) => [provider.id, provider]))
+
+  for (const [seasonId, providerId] of [
+    ['ch1-s2', 'hestia-official'],
+    ['ch1-s10', 'neo'],
+    ['ch2-s4', 'retrac-official'],
+    ['ch2-s5', 'hydro'],
+    ['ch2-s7', 'eon'],
+  ]) {
+    const provider = catalog.get(providerId)
+    assert.ok(provider, `${providerId} is missing from the provider catalog`)
+    assert.equal(
+      seasonInstallRoute(provider, seasonId, sources),
+      'launcher',
+      `${providerId} must download ${seasonId} with its own launcher`,
+    )
+  }
+
+  for (const providerId of ['ezfn', 'stellar']) {
+    const provider = catalog.get(providerId)
+    assert.ok(provider, `${providerId} is missing from the provider catalog`)
+    assert.equal(
+      seasonInstallRoute(provider, 'ch2-s2', sources),
+      'archive',
+      `${providerId} must download its official 12.41 build archive`,
+    )
+  }
+
+  // Season 1 -> Era and the other verified Discord communities have no build
+  // downloader of their own. Their exact hosted build is the archive VAULTED
+  // hands to that community launcher on Play.
+  for (const [seasonId, providerId] of [
+    ['ch1-s1', 'era-season-1'],
+    ['ch1-s3', 'omen-official'],
+    ['ch1-s4', 'arc'],
+    ['ch1-s5', 'sunset'],
+    ['ch1-s7', 'vex-official'],
+    ['ch2-s1', 'vynx-official'],
+    ['ch3-s1', 'origins-official'],
+    ['ch4-s2', 'rewind-official'],
+    ['ch4-s4', 'glow'],
+  ]) {
+    const provider = catalog.get(providerId)
+    assert.ok(provider, `${providerId} is missing from the provider catalog`)
+    assert.equal(
+      seasonInstallRoute(provider, seasonId, sources),
+      'archive',
+      `${providerId} must install its exact hosted ${seasonId} build`,
+    )
+  }
+
+  // Era's live rotation is 6.21. Seasons 8 and 9 have no community launcher and
+  // Era cannot consume those builds, so they must not pretend to install.
+  const era = catalog.get('era-official')
+  assert.ok(era, 'Era is missing from the provider catalog')
+  const eraLive6 = { ...era, live: { online: true, liveSeasonId: 'ch1-s6' } }
+  for (const seasonId of ['ch1-s8', 'ch1-s9']) {
+    assert.equal(
+      seasonInstallRoute(eraLive6, seasonId, sources),
+      'none',
+      `${seasonId} must not download into a launcher that cannot consume it`,
+    )
+  }
+
+  // BlueOG is not verified; Chapter 3 Season 1's verified Origins launcher is
+  // the install owner instead. A directly-passed unverified Discord row may
+  // never become an archive route.
+  const blueOg = catalog.get('blue-og')
+  assert.ok(blueOg, 'BlueOG is missing from the provider catalog')
+  assert.equal(
+    seasonInstallRoute(blueOg, 'ch3-s1', sources),
+    'none',
+    'an unverified Discord community must not receive a season download',
+  )
+  const origins = catalog.get('origins-official')
+  assert.ok(origins, 'Origins is missing from the provider catalog')
+  assert.equal(
+    seasonInstallRoute(origins, 'ch3-s1', sources),
+    'archive',
+    'the verified Origins route downloads the exact 19.01 build',
+  )
+
+  // A local/self-hosted route is not in the catalog at all, and a missing
+  // source must fall back to Add Build instead of inventing a download.
+  assert.equal(seasonInstallRoute(null, 'ch1-s1', null), 'none')
+  assert.equal(seasonInstallRoute(null, 'ch1-s1', sources), 'archive')
+}
+
 function testInstallSeasonRequiresExplicitClick() {
   // A season is 6-30 GB: selecting a card, pressing Start or resuming a launch
   // must never start that download. Only the Install Season button may.
@@ -1719,14 +2046,26 @@ function testInstallSeasonRequiresExplicitClick() {
     /options\.explicit !== true && !installed\[build\.id\] && !downloads\[build\.id\]/,
     'the download request must require an explicit install',
   )
-  // Install Season hands the season to its wired launcher; VAULTED no longer
-  // downloads a client archive for any season.
+  // Install Season must be a real install for every route. An official
+  // launcher with runtime metadata still owns its live build; a Discord
+  // community or a rotated-away launcher installs the exact archive instead.
   assert.match(
     app,
-    /const handleInstallSeason = useCallback\(\(\) => \{[\s\S]{0,4000}?requestDownload\(build, \{ explicit: true, providerId \}\)/,
-    'Install Season must be the only explicit launcher download entry point',
+    /const handleInstallSeason = useCallback\(async \(\) => \{[\s\S]{0,9000}?const route = seasonInstallRoute\(installProvider, key, source\)[\s\S]{0,500}?mode: 'archive'/,
+    'Install Season must download the exact archive when the launcher cannot supply it',
   )
-  assert.match(app, /const beginLauncherInstall = useCallback\(/, 'season installs must go through the launcher handoff')
+  assert.match(
+    app,
+    /const handleInstallSeason = useCallback\(async \(\) => \{[\s\S]{0,9000}?requestDownload\(build, \{ explicit: true, providerId, mode: 'launcher' \}\)/,
+    'Install Season must keep the official launcher handoff for a live build',
+  )
+  assert.match(app, /const beginDownload = useCallback\(/, 'the exact season download must exist')
+  assert.match(
+    app,
+    /await startDownload\(build\.id, key, url, sha256, fallbackUrl/,
+    'the season download must use the verified archive downloader',
+  )
+  assert.match(app, /const beginLauncherInstall = useCallback\(/, 'season installs must keep the launcher handoff')
   assert.match(app, /installSeasonInLauncher\(/, 'the launcher handoff must call the desktop bridge')
   assert.match(
     app,
@@ -1738,15 +2077,10 @@ function testInstallSeasonRequiresExplicitClick() {
     /launcherProviderId: providerId/,
     'the adopted folder must remember its supplying launcher',
   )
-  assert.equal(
-    /const handleInstallSeason = useCallback\([\s\S]{0,4000}?beginDownload\(/.test(app),
-    false,
-    'Install Season must never start an archive download',
-  )
   assert.match(
     app,
-    /const handleInstallSeason = useCallback\(\(\) => \{[\s\S]{0,4000}?checkLauncherAuth\(providerId\)/,
-    'Install Season must check the season launcher sign-in before downloading',
+    /const handleInstallSeason = useCallback\(async \(\) => \{[\s\S]{0,9000}?checkLauncherAuth\(providerId\)/,
+    'Install Season must check the season launcher sign-in before downloading its live build',
   )
   assert.match(
     app,
@@ -1758,12 +2092,13 @@ function testInstallSeasonRequiresExplicitClick() {
     /downloadModeForBuild/,
     'the card must know whether a launcher, Discord, or Add Build path exists',
   )
-  // Every online season is installed by its launcher. The selector must use the
-  // full provider catalog (not the live-narrowed card list) so a rotating
-  // launcher can still install an older season while live on another one.
+  // Every online season is installed by its wired launcher or native build
+  // downloader. The selector uses the live-merged list so a rotating launcher
+  // owns only the season it actually hosts.
   assert.match(app, /const launcherProviderForBuild = useCallback\(/)
+  assert.match(app, /const nativeProviderForBuild = useCallback\(/)
   assert.match(app, /const providerOffersBuild = useCallback\(/)
-  assert.match(app, /\[providerCatalog, providerOffersBuild\]/)
+  assert.match(app, /\[seasonProviders, providerOffersBuild\]/)
   // A Discord community with no official installer is imported once, then its
   // own launcher owns the download. Metadata alone is not enough: the preflight
   // must check the imported record and the documented install locations.
@@ -1772,10 +2107,10 @@ function testInstallSeasonRequiresExplicitClick() {
   assert.match(app, /detectProviderLauncher\(provider\.id\)/)
   assert.match(app, /pickCommunityLauncherFile\(\)/)
   assert.match(app, /importCommunityLauncherFile\(provider\.id, file\)/)
-  assert.equal(
-    /const hasLauncher = Boolean\(provider\) && provider\?\.directLaunch !== true/.test(app),
-    false,
-    'Install Season must not discard a Discord community just because it has no launcher metadata',
+  assert.match(
+    app,
+    /const hasLauncher = route === 'launcher'/,
+    'Download Season must use the shared route instead of re-deriving launcher eligibility',
   )
   const catalog = providerCatalog()
   for (const [seasonId, value] of Object.entries(builds.seasons || {})) {
@@ -2840,8 +3175,18 @@ function testDetectedBuildStaysWithLauncher() {
   )
   assert.match(
     PROFILES,
-    /launcherProviderId:[\s\S]{0,160}detection\.launcherProviderId/,
-    'a detected launcher must be stored with its season',
+    /const sameFolder =[\s\S]{0,200}?normalizeProfilePath\(detection\.folder\)/,
+    'a scan must compare folders before keeping a launcher association',
+  )
+  assert.match(
+    PROFILES,
+    /detectedLauncher\s*\?\s*sameFolder && launcherFamily\(existingLauncher\) === launcherFamily\(detectedLauncher\)/,
+    'only the same project in the same folder may keep the existing launcher',
+  )
+  assert.match(
+    PROFILES,
+    /const detectedLauncher = detection\.launcherProviderId[\s\S]{0,900}?launcherProviderId: keepExistingLauncher[\s\S]{0,100}?existingLauncher[\s\S]{0,100}?detectedLauncher \|\| undefined/,
+    'a detected launcher must be stored with its season without stealing a same-project install',
   )
   assert.match(
     PROFILES,
@@ -2976,6 +3321,10 @@ async function run() {
   testHestiaAddsChapter1Season2Route()
   testVexAddsChapter1Season7Route()
   testEraAddsChapter1Season1Route()
+  testDiscordSeasonDownloadsItsExactArchive()
+  testCompanionLaunchPayload()
+  testInstallRoutePolicy()
+  testBuildDownloadOwnership()
   testInstallSeasonRequiresExplicitClick()
       testCompanionDownloadHandoff()
     testLauncherLibraryDetection()

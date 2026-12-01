@@ -312,9 +312,10 @@ assert.match(
 )
 
 // --- 7b. Discord seasons are linked end to end, with no verify screen ------
-// Start must never be gated on a Discord verification; Download must hand the
-// season to its wired launcher, and a Discord-only season must open its
-// community. VAULTED must never fetch a client archive.
+// Start must never be gated on a Discord verification. Download must install
+// the exact season build: a launcher with an official live-build API owns its
+// transfer, while a Discord community (or a launcher rotated to another
+// season) installs the same verified archive that community distributes.
 const launchSource = read('src/App.tsx')
 const mainSource = read('electron/main.cjs')
 const builds = JSON.parse(read('src/assets/builds.json'))
@@ -326,18 +327,28 @@ assert.match(
 )
 assert.match(
   launchSource,
-  /const handleInstallSeason = useCallback\(\(\) => \{[\s\S]{0,4000}?requestDownload\(build, \{ explicit: true, providerId \}\)/,
-  'Install Season must hand the season to its wired launcher',
+  /const handleInstallSeason = useCallback\(async \(\) => \{[\s\S]{0,9000}?requestDownload\(build, \{ explicit: true, providerId, mode: 'launcher' \}\)/,
+  'Install Season must keep the official launcher handoff for a live build',
+)
+assert.match(
+  launchSource,
+  /const handleInstallSeason = useCallback\(async \(\) => \{[\s\S]{0,9000}?mode: 'archive'/,
+  'Install Season must download the exact archive when the launcher cannot supply it',
 )
 assert.match(
   launchSource,
   /const ensureSeasonLauncher = useCallback\(/,
   'a Discord community launcher must be imported once before the handoff',
 )
-assert.equal(
-  /const beginDownload = useCallback\(/.test(launchSource),
-  false,
-  'VAULTED must never fetch a season archive itself',
+assert.match(
+  launchSource,
+  /const beginDownload = useCallback\(/,
+  'a Discord season must fetch its exact verified archive',
+)
+assert.match(
+  launchSource,
+  /await startDownload\(build\.id, key, url, sha256, fallbackUrl/,
+  'the archive install must go through the verified downloader',
 )
 const ch1s3Entry = builds.seasons['ch1-s3']
 assert.equal(
