@@ -248,6 +248,32 @@ $bestPid
   return Number.isInteger(pid) && pid > 0 ? pid : 0
 }
 
+/**
+ * True only when the launcher's own window is genuinely on screen. A window
+ * parked off every monitor for hidden automation, or a minimized one, is not
+ * visible. Play uses this to keep its direct-start fallback away from a
+ * launcher that is showing the player a real sign-in or setup page.
+ */
+async function isCompanionLauncherVisible(pid) {
+  if (process.platform !== 'win32') return false
+  const safePid = Math.max(1, Math.floor(Number(pid) || 0))
+  const script = `
+${WINDOW_TYPES}
+$p = Get-Process -Id ${safePid} -ErrorAction SilentlyContinue
+if (-not $p) { 'NO_PROCESS'; exit 1 }
+$top = Find-VaultedTopWindow ${safePid}
+if ($top -eq [IntPtr]::Zero) { 'NO_WINDOW'; exit 2 }
+if (-not [VaultedHiddenWindow]::IsWindowVisible($top)) { 'HIDDEN'; exit 0 }
+if ([VaultedHiddenWindow]::IsIconic($top)) { 'MINIMIZED'; exit 0 }
+$r = New-Object VaultedHiddenWindow+RECT
+[void][VaultedHiddenWindow]::GetWindowRect($top, [ref]$r)
+if ($r.L -le -10000 -or $r.T -le -10000) { 'OFFSCREEN'; exit 0 }
+'VISIBLE'
+`
+  const { output } = await runPowerShell(script, 8_000)
+  return String(output || '').trim() === 'VISIBLE'
+}
+
 async function hideCompanionLauncher(pid) {
   if (process.platform !== 'win32') return false
   const { output } = await runPowerShell(hideScript(pid), 10_000)
@@ -326,6 +352,7 @@ async function clickCompanionPlayButton(pid, options = {}) {
 module.exports = {
   clickCompanionPlayButton,
   hideCompanionLauncher,
+  isCompanionLauncherVisible,
   showCompanionLauncher,
   showCompanionLauncherOffscreen,
   warmCompanionLauncherWindow,

@@ -44,6 +44,7 @@ const {
   clickCompanionPlayButton,
   findCompanionWindowPid,
   hideCompanionLauncher,
+  isCompanionLauncherVisible,
   showCompanionLauncher,
   showCompanionLauncherOffscreen,
   warmCompanionLauncherWindow,
@@ -152,6 +153,8 @@ const companionWindowHiders = new Map()
 const companionPrepareSessions = new Map()
 /** providerId -> in-flight auto-Play loop for the exact downloaded season. */
 const companionPlayRuns = new Map()
+/** providerId -> build id of the season Play is starting right now. */
+const companionBuildIds = new Map()
 
 /**
  * Keep a companion launcher invisible for its whole session: immediately after
@@ -3306,6 +3309,8 @@ function watchCommunityGameStart({
   launcherNames = [],
   gameExecutable,
   gameFolder = '',
+  // Milliseconds Play gives the launcher before it starts the client itself.
+  directFallbackMs = 15_000,
 }) {
   const id = String(providerId || '').trim().toLowerCase()
   const pid = Number(launcherPid)
@@ -3316,6 +3321,8 @@ function watchCommunityGameStart({
     try {
       const startedAt = Date.now()
       const deadline = startedAt + COMMUNITY_GAME_TIMEOUT_MS
+      let directAt = startedAt + Math.max(1_000, Number(directFallbackMs) || 15_000)
+      let directAttempted = false
       let gamePid = null
       while (Date.now() < deadline) {
         if (companionGameWaits.get(id) !== token) return
@@ -3331,6 +3338,60 @@ function watchCommunityGameStart({
           gamePid = pid
           break
         }
+        // A launcher that stays open without ever pressing its own Play must
+        // not leave the season closed. The handoff had its chance; start the
+        // exact downloaded client directly instead of waiting ten minutes.
+        if (!directAttempted && Date.now() >= directAt && gameFolder) {
+          // The launcher may be showing its own sign-in or setup page right
+          // now. Starting the client over a visible account page (and hiding
+          // that page) is never allowed: give the player time instead.
+          // Multi-process launchers publish helpers before the UI process, so
+          // resolve the window owner across all of them, not just the PID this
+          // Play happened to spawn.
+          const launcherPids =
+            launcherNames.length > 0 ? await processPidsByImage(launcherNames) : []
+          const windowPid = await findCompanionWindowPid([pid, ...launcherPids])
+          if (windowPid > 0 && (await isCompanionLauncherVisible(windowPid))) {
+            directAt = Date.now() + 30_000
+          } else {
+            directAttempted = true
+            try {
+              const direct = await startSeasonClientDirect({
+                buildId: companionBuildIds.get(id) || '',
+                providerId: id,
+                folder: gameFolder,
+                executable: gameExecutable || '',
+                cancelled: () => companionGameWaits.get(id) !== token,
+              })
+              if (direct.launched) {
+                // A launcher can reveal its account page during the second the
+                // client takes to start. Undo the direct start rather than
+                // hiding the sign-in the player is looking at.
+                const latePids =
+                  launcherNames.length > 0 ? await processPidsByImage(launcherNames) : []
+                const lateWindow = await findCompanionWindowPid([pid, ...latePids])
+                if (lateWindow > 0 && (await isCompanionLauncherVisible(lateWindow))) {
+                  const directBuildId = companionBuildIds.get(id) || ''
+                  const tracked = directBuildId ? running.get(directBuildId) : null
+                  if (tracked && tracked.pid === direct.pid) running.delete(directBuildId)
+                  if (direct.pid) await killProcessTree(direct.pid)
+                  directAttempted = false
+                  directAt = Date.now() + 30_000
+                  continue
+                }
+                gamePid = direct.pid || pid
+                break
+              }
+            } catch (error) {
+                // Keep waiting: the launcher may still start the game itself.
+                console.warn(
+                  `[VAULTED] Direct start for ${id} failed: ${
+                    error instanceof Error ? error.message : error
+                  }`,
+                )
+              }
+            }
+          }
         await delay(1_500)
       }
       if (companionGameWaits.get(id) !== token) return
@@ -7886,6 +7947,274 @@ function providerAccountIssue(profile, error) {
   }
 }
 
+/**
+ * Arguments for a downloaded community client VAULTED starts itself.
+ *
+ * This is the same no-launcher client flag set the bundled runtime uses: no
+ * local server, no injected credentials, and no launcher window in front of
+ * the game. The community backend is baked into the build the player got from
+ * that community's own download.
+ */
+function directSeasonClientArgs(providerId) {
+  const args = providerFortniteArgs('', '', providerId, '')
+  if (!args.includes('-log')) args.push('-log')
+  return args
+}
+
+/** Every way this client is started: its community flags, then bare. */
+function seasonClientLaunchVariants(executable, providerId) {
+  const client = String(executable || '').trim()
+  if (!client) return []
+  return [
+    { executable: client, args: directSeasonClientArgs(providerId) },
+    // Some community clients reject the -epicportal flag set and only boot
+    // bare. Try that once before reporting that the season cannot start.
+    { executable: client, args: [] },
+  ]
+}
+
+/** Resolve the exact client this season downloaded, nested folder or not. */
+function seasonClientExecutable(folder, preferred = '') {
+  const direct = String(preferred || '').trim()
+  if (direct) {
+    try {
+      if (fs.statSync(direct).isFile()) return direct
+    } catch {
+      /* the season card may hold a stale path; resolve it again below */
+    }
+  }
+  const root = String(folder || '').trim()
+  if (!root) return ''
+  try {
+    if (!fs.statSync(root).isDirectory()) return ''
+  } catch {
+    return ''
+  }
+  return findPrimaryExecutable(root) || findExecutable(root) || ''
+}
+
+/**
+ * Start one game process and report whether it survived its first second. A
+ * client that exits at once (a missing dependency, or a build that insists on
+ * its own launcher) must never be reported as a running season.
+ */
+function spawnSeasonClientProcess(executable, args, options = {}) {
+  return new Promise((resolve) => {
+    let child
+    try {
+      child = spawn(executable, args, {
+        cwd: path.dirname(executable),
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          VAULTED_PROVIDER_ID: String(options.providerId || ''),
+          VAULTED_BUILD_VERSION: String(options.version || ''),
+          VAULTED_BUILD_FOLDER: String(options.folder || ''),
+        },
+      })
+    } catch (error) {
+      resolve({ child: null, error })
+      return
+    }
+    let settled = false
+    const finish = (error) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      child.removeListener('error', onError)
+      child.removeListener('exit', onExit)
+      if (error) {
+        resolve({ child: null, error })
+        return
+      }
+      // A later spawn failure has no caller left to reject; keep it handled.
+      child.on('error', () => {})
+      resolve({ child, error: null })
+    }
+    const timer = setTimeout(() => finish(null), 1_000)
+    timer.unref?.()
+    const onError = (error) =>
+      finish(new Error(`Fortnite could not start: ${error.message}`))
+    const onExit = (code) =>
+      finish(
+        new Error(
+          `Fortnite closed immediately after it started (exit code ${
+            Number.isInteger(code) ? code : 'unknown'
+          }).`,
+        ),
+      )
+    child.once('error', onError)
+    child.once('exit', onExit)
+  })
+}
+
+/**
+ * Report a directly started season's client exit to the card, whether VAULTED
+ * spawned it or adopted a launcher's process.
+ */
+function registerDirectGameSession(id, entry, child = null) {
+  if (!id) return
+  running.set(id, entry)
+  const report = (code, signal) => {
+    if (running.get(id) !== entry) return
+    running.delete(id)
+    const expected = expectedBuildCloses.delete(id)
+    send('arc:build-exited', {
+      id,
+      code: Number.isInteger(code) ? code : null,
+      signal: signal ?? null,
+      durationMs: Math.max(0, Date.now() - entry.startedAt),
+      expected,
+      reason: expected ? 'closed-by-app' : code ? 'client-exited' : 'client-closed',
+    })
+  }
+  // Poll until no client is running, so a client that restarted itself around
+  // anti-cheat is followed instead of leaking a Running card forever.
+  const watchForExit = () => {
+    const timer = setInterval(async () => {
+      if (running.get(id) !== entry) {
+        clearInterval(timer)
+        return
+      }
+      const probe = await fortniteClientProbe()
+      if (probe.ok !== true || probe.running === true) return
+      clearInterval(timer)
+      report(0, null)
+    }, 4_000)
+    timer.unref?.()
+  }
+  if (child) {
+    child.once('exit', async (code, signal) => {
+      // The client can restart itself around its anti-cheat. Only report the
+      // session closed when no Fortnite client came back.
+      await delay(3_000)
+      if (running.get(id) !== entry) return
+      const probe = await fortniteClientProbe()
+      if (probe.ok === true && probe.running === true) {
+        watchForExit()
+        return
+      }
+      report(code, signal)
+    })
+    return
+  }
+  watchForExit()
+}
+
+/**
+ * Open a downloaded online season without any launcher in front of it.
+ *
+ * Play's first choice is always the community's own hidden launcher, because
+ * that process owns its sign-in and anti-cheat. When that launcher is missing,
+ * broken, or never presses its own Play, this starts the exact client VAULTED
+ * downloaded so the season still opens, with only Fortnite's window on screen.
+ * It is this PC's downloaded online build — never a local server.
+ */
+async function startSeasonClientDirect(options = {}) {
+  const id = String(options.buildId || '').trim()
+  const providerId = String(options.providerId || '').trim().toLowerCase()
+  const folder = String(options.folder || '').trim()
+  const executable = seasonClientExecutable(folder, options.executable)
+  if (!executable) {
+    throw new Error(
+      'FortniteClient-Win64-Shipping.exe is missing from this season. Download the season again from VAULTED.',
+    )
+  }
+  const cancelled = typeof options.cancelled === 'function' ? options.cancelled : () => false
+  if (cancelled()) throw new Error('This launch was cancelled.')
+  // A launcher may have started the client while Play was waiting. Adopt that
+  // process instead of opening a second copy.
+  const runningClient = await fortniteClientProbe()
+  if (runningClient.running === true) {
+    if (cancelled()) throw new Error('This launch was cancelled.')
+    // Track the exact client when CIM reports it. A launcher can start the
+    // same build through a junction or differently cased path, so adopt the
+    // session without a PID in that case instead of claiming another build or
+    // refusing a game the launcher already opened.
+    const owned = await executablePids(executable)
+    const entry = {
+      pid: owned[0] || null,
+      injectorPid: null,
+      startedAt: Date.now(),
+      expectedExecutable: executable,
+      external: true,
+      providerId,
+    }
+    registerDirectGameSession(id, entry)
+    return {
+      launched: true,
+      gameStarted: true,
+      adopted: true,
+      direct: true,
+      pid: entry.pid,
+      executable,
+    }
+  }
+
+  let lastError = null
+  for (const variant of seasonClientLaunchVariants(executable, providerId)) {
+    const attempt = await spawnSeasonClientProcess(variant.executable, variant.args, {
+      providerId,
+      version: options.version,
+      folder,
+    })
+    if (attempt.child) {
+      const child = attempt.child
+      if (cancelled()) {
+        // Stop landed while the client was starting: do not resurrect a
+        // stopped session, clean up the process this call just created.
+        await killProcessTree(child.pid)
+        throw new Error('This launch was cancelled.')
+      }
+      const entry = {
+        pid: child.pid,
+        injectorPid: null,
+        startedAt: Date.now(),
+        expectedExecutable: executable,
+        external: true,
+        providerId,
+      }
+      registerDirectGameSession(id, entry, child)
+      child.unref()
+      return {
+        launched: true,
+        gameStarted: true,
+        direct: true,
+        pid: child.pid,
+        executable,
+      }
+    }
+    lastError = attempt.error
+    // A bootstrapper can relaunch the client and exit at once. Adopt that.
+    await delay(400)
+    const relaunched = await fortniteClientProbe()
+    if (relaunched.running === true) {
+      if (cancelled()) throw new Error('This launch was cancelled.')
+      const owned = await executablePids(executable)
+      const entry = {
+        pid: owned[0] || null,
+        injectorPid: null,
+        startedAt: Date.now(),
+        expectedExecutable: executable,
+        external: true,
+        providerId,
+      }
+      registerDirectGameSession(id, entry)
+      return {
+        launched: true,
+        gameStarted: true,
+        adopted: true,
+        direct: true,
+        pid: entry.pid,
+        executable,
+      }
+    }
+  }
+  throw lastError || new Error('Fortnite could not be started from this season.')
+}
+
 const EXTERNAL_LAUNCH_STABILITY_MS = 1_000
 
 /**
@@ -8174,6 +8503,11 @@ async function openProviderLauncherEntry(providerId, options = {}) {
     const buildExecutable =
       typeof launchOptions.executable === 'string' ? launchOptions.executable : ''
     const signInOnly = launchOptions.signInOnly === true
+    // A direct fallback is started later, outside this call, and still has to
+    // be tracked under the exact season card that pressed Play. The card sends
+    // `id`; the launcher result path sends `buildId`.
+    const requestedBuildId = String(launchOptions.buildId || launchOptions.id || '').trim()
+    if (requestedBuildId) companionBuildIds.set(id, requestedBuildId)
 
     // A launcher VAULTED opened after the season download is still running
     // off-screen while it prepares its own files. Play reveals that exact
@@ -8338,6 +8672,27 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         const bridgePort =
           imported.bridgePort || providerLaunchers.get(id)?.bridgePort || 0
         const playFolder = buildFolder || imported.folder || ''
+        // Sign-in must show the community launcher's own window. This branch
+        // used to keep it hidden and press Play, which started the game for a
+        // request that only wanted the account page.
+        if (signInOnly && waiting) {
+          stopCompanionWindowHider(id)
+          const revealed = await revealCompanionSignInWindow(imported.pid, launcherNames)
+          if (!revealed.visible) {
+            return {
+              opened: false,
+              error: `${profile.label} is running but its sign-in window could not be shown. Close ${profile.label} and try again.`,
+            }
+          }
+          return {
+            opened: true,
+            path: imported.executable,
+            pid: revealed.pid || imported.pid,
+            tracked: true,
+            visible: true,
+            signIn: true,
+          }
+        }
         if (waiting) {
           watchCommunityGameStart({
             providerId: id,
@@ -8654,6 +9009,73 @@ async function openProviderLauncherEntry(providerId, options = {}) {
     }
 }
 
+/**
+ * Every external Play entry point: try the community launcher first, then
+ * start the downloaded season itself.
+ *
+ * The launcher owns the community's sign-in and anti-cheat, so it stays the
+ * first choice. A launcher that is missing, exits on startup, or otherwise
+ * cannot take the exact downloaded build must not leave the season closed:
+ * the client VAULTED downloaded is started directly instead. That is still an
+ * online launch of the community's own build, with no local server and no
+ * launcher window in front of Fortnite.
+ */
+async function openProviderSeasonEntry(providerId, options = {}) {
+  let handoff
+  try {
+    handoff = await openProviderLauncherEntry(providerId, options)
+  } catch (error) {
+    // A launcher that throws must not close the season door either.
+    handoff = {
+      opened: false,
+      error: error instanceof Error ? error.message : String(error),
+    }
+  }
+  if (handoff?.opened) return handoff
+  const launchOptions =
+    options && typeof options === 'object' && !Array.isArray(options) ? options : {}
+  // Sign-in is a launcher-only action: never start the game for it.
+  if (launchOptions.signInOnly === true) return handoff
+  // Only a community project may be started outside its launcher. A managed
+  // provider (EZFN, Stellar, Era's native route) must keep its own injector and
+  // login exchange, so this fallback is never a way around them.
+  let communityProfile = null
+  try {
+    communityProfile = providerProfile(providerId)
+  } catch {
+    communityProfile = null
+  }
+  if (communityProfile?.external !== true) return handoff
+  try {
+    const direct = await startSeasonClientDirect({
+      buildId: launchOptions.buildId || launchOptions.id || '',
+      providerId,
+      folder: launchOptions.folder || '',
+      executable: launchOptions.executable || '',
+      version: launchOptions.version || launchOptions.gameVersion || '',
+    })
+    return {
+      opened: true,
+      path: direct.executable,
+      pid: direct.pid ?? null,
+      tracked: false,
+      visible: false,
+      autoPlay: false,
+      waitingForGame: false,
+      gameStarted: true,
+      direct: true,
+      version: launchOptions.version || '',
+      launcherError: handoff?.error || '',
+    }
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error)
+    return {
+      ...handoff,
+      error: `${handoff?.error || 'The community launcher could not be opened.'}\n\nVAULTED also could not start this downloaded season directly: ${reason}`,
+    }
+  }
+}
+
 async function launchOnlineProvider(payload) {
   const id = typeof payload?.id === 'string' ? payload.id : ''
   // Provider identity is account-wide; casing or a legacy season suffix must
@@ -8703,8 +9125,27 @@ async function launchOnlineProvider(payload) {
   // managed provider runtime checks, so a launcher-only community (ARC, Eon,
   // Hydro, …) opens cleanly even when no redirect DLL is involved.
   if (profile.mode === 'external' || profile.external === true) {
-    const opened = await openProviderLauncherEntry(providerId, { version, folder, executable })
+    const opened = await openProviderSeasonEntry(providerId, {
+      version,
+      folder,
+      executable,
+      buildId: id,
+    })
     if (!opened?.opened) throw new Error(opened?.error || `${profile.label} could not be opened.`)
+    if (opened.gameStarted === true) {
+      return {
+        installed: true,
+        launched: true,
+        gameStarted: true,
+        openedLauncher: false,
+        direct: opened.direct === true,
+        providerId,
+        name: profile.name || provider.name,
+        pid: opened.pid ?? null,
+        external: true,
+        companion: false,
+      }
+    }
     return {
       launched: false,
       gameStarted: false,
@@ -9369,7 +9810,7 @@ function registerIpc() {
   // provider.json. VAULTED does not inject credentials or fake a launcher
   // handshake; the project owns its sign-in, anticheat and season selection.
   ipcMain.handle('arc:open-provider-launcher', (_event, providerId, options = {}) =>
-    openProviderLauncherEntry(providerId, options),
+    openProviderSeasonEntry(providerId, options),
   )
 
   ipcMain.handle('arc:provider-launcher-status', () =>

@@ -1,6 +1,8 @@
 import type { Build } from '../types'
 
 export interface CompanionLaunchPayload {
+  /** season card id, so a directly started client still answers Stop */
+  id: string
   version: string
   gameVersion: string
   name: string
@@ -16,6 +18,7 @@ export interface CompanionLaunchPayload {
 export function companionLaunchPayload(build: Build): CompanionLaunchPayload | undefined {
   if (!build.executable || !build.path) return undefined
   return {
+    id: build.id,
     version: build.version,
     gameVersion: build.version,
     name: build.season.label,

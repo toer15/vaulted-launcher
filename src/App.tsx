@@ -90,6 +90,7 @@ import {
   type ProviderRuntimeStatus,
 } from './lib/launch'
 import { clearSession as clearNetworkSession } from './lib/network'
+import { isBannedOnlineProvider } from './lib/onlinePolicy'
 import {
   clearSession,
   fetchActive,
@@ -3985,10 +3986,25 @@ export default function App() {
       try {
         const launchOptions =
           build.executable && build.path && installed[build.id]
-            ? { version: build.version, folder: build.path, executable: build.executable }
+            ? { id: build.id, version: build.version, folder: build.path, executable: build.executable }
             : undefined
         const result = await window.arc?.openProviderLauncher?.('retrac-official', launchOptions)
         if (!result?.opened) throw new Error(result?.error || 'Retrac could not be opened.')
+        if (result.gameStarted === true) {
+          setRunningId(build.id)
+          setHostedLobby(null)
+          setLaunchFailure((current) => (current?.id === build.id ? null : current))
+          shop.sets.recordLaunch(build.id)
+          setPhase('running')
+          setLaunchStage(null)
+          pushToast({
+            tone: 'success',
+            title: `Retrac ${build.version} is starting`,
+            description:
+              'VAULTED started the downloaded 14.60 client directly because Retrac could not start it.',
+          })
+          return
+        }
         if (result.tracked && result.pid) {
           // Retrac is a tracked companion like every other external launcher.
           // Registering the process is what makes Stop close its whole tree and
@@ -4150,6 +4166,23 @@ export default function App() {
               companionLaunchPayload(build),
             )
             if (result?.opened) {
+              if (result.gameStarted === true) {
+                // The community launcher could not run, so VAULTED started the
+                // exact downloaded client itself. Only Fortnite is on screen.
+                setRunningId(build.id)
+                setHostedLobby(null)
+                shop.sets.recordLaunch(build.id)
+                setLaunchFailure((current) => (current?.id === build.id ? null : current))
+                setPhase('running')
+                setLaunchStage(null)
+                pushToast({
+                  tone: 'success',
+                  title: `${provider.label} is opening ${build.version}`,
+                  description:
+                    'VAULTED started this community season directly. Only Fortnite opens — no launcher window appears.',
+                })
+                return true
+              }
               setExternalLauncher({
                 providerId: provider.id,
                 buildId: build.id,
@@ -4284,6 +4317,23 @@ export default function App() {
               description: message,
             })
             return false
+          }
+          if (result.gameStarted === true) {
+            // A launcher that never started the game no longer leaves the card
+            // on Starting: the downloaded client is already opening.
+            setRunningId(build.id)
+            setHostedLobby(null)
+            shop.sets.recordLaunch(build.id)
+            setLaunchFailure((current) => (current?.id === build.id ? null : current))
+            setPhase('running')
+            setLaunchStage(null)
+            pushToast({
+              tone: 'success',
+              title: `${provider.label} is opening ${build.version}`,
+              description:
+                'VAULTED started the downloaded season directly. No launcher window appears.',
+            })
+            return true
           }
           if (result.tracked && result.pid) {
             setExternalLauncher({ providerId: provider.id, buildId: build.id, pid: result.pid })
@@ -4752,7 +4802,23 @@ export default function App() {
       const communityUnlocked = Boolean(
         communityProvider?.directLaunch === true && communityGate,
       )
-      if (!onlineIsPlayable(playModes[build.id]) && !communityUnlocked) {
+      // A downloaded season whose community launcher owns this exact build is
+      // an online route even when that project's status page is down or has
+      // rotated to another season. Play hands it the build; main starts the
+      // client itself if the launcher cannot.
+      const installedExternalProvider = installed[build.id]
+        ? providerCatalog.find(
+            (entry) =>
+              entry.id === build.onlineProvider?.id &&
+              (entry.mode === 'external' || entry.external === true) &&
+              !isBannedOnlineProvider(entry.id),
+          ) ?? null
+        : null
+      if (
+        !onlineIsPlayable(playModes[build.id]) &&
+        !communityUnlocked &&
+        !installedExternalProvider
+      ) {
         setPhase('error')
         setLaunchStage(null)
         setLaunchFailure({ id: build.id, message: ONLINE_UNAVAILABLE_MESSAGE })
@@ -4815,6 +4881,18 @@ export default function App() {
         // launcher (installed, or still in Downloads) on demand, so Play always
         // hands the season to the launcher that hosts it.
         await startOnlineProvider(build, discordHostedProvider)
+        return
+      }
+      if (
+        !join &&
+        !options.forceProviderId &&
+        !serverSelections[build.id] &&
+        installedExternalProvider
+      ) {
+        // The community launcher is already installed and owns this exact
+        // build. Do not wait for a live-directory row or the project's current
+        // season: hand Play this downloaded season now.
+        await startOnlineProvider(build, installedExternalProvider)
         return
       }
 

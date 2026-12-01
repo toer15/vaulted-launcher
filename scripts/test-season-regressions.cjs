@@ -1837,6 +1837,7 @@ function testCompanionLaunchPayload() {
   assert.deepEqual(
     companionLaunchPayload(build),
     {
+      id: 'ch1-s1',
       version: '1.10',
       gameVersion: '1.10',
       name: 'Chapter 1 Season 1',
@@ -1854,6 +1855,153 @@ function testCompanionLaunchPayload() {
   assert.equal(isCustomExecutable('C:\\Other\\Fortnite.exe', executable), true)
   assert.equal(isCustomExecutable('', executable), false)
   assert.equal(isCustomExecutable(executable, ''), true)
+}
+
+/**
+ * A downloaded online season must open even when its community launcher is
+ * missing, broken, or never presses its own Play. VAULTED then starts the
+ * exact client it downloaded — online, with no local server and no launcher
+ * window in front of the game.
+ */
+function testDirectSeasonStart() {
+  assert.match(MAIN, /async function startSeasonClientDirect\(options = \{\}\)/)
+  assert.match(MAIN, /function seasonClientExecutable\(folder, preferred = ''\)/)
+  assert.match(
+    MAIN,
+    /function directSeasonClientArgs\(providerId\) \{\r?\n  const args = providerFortniteArgs/,
+    'the direct client must receive the community client flags',
+  )
+  const startAt = MAIN.indexOf('async function startSeasonClientDirect(')
+  assert.ok(startAt > 0, 'the direct season start is missing')
+  const body = MAIN.slice(startAt, MAIN.indexOf('function spawnExternalLauncher(', startAt))
+  assert.ok(body.length > 0, 'the direct season start must be a real implementation')
+  const spawnAt = MAIN.indexOf('function spawnSeasonClientProcess(')
+  assert.ok(spawnAt > 0, 'the direct game spawn helper is missing')
+  const spawnBody = MAIN.slice(spawnAt, startAt)
+  assert.match(spawnBody, /spawn\(executable, args, \{/, 'the direct start must truly launch the client')
+  assert.match(spawnBody, /windowsHide: true/, 'the direct start must not flash a console window')
+  assert.doesNotMatch(spawnBody, /shell:\s*true/, 'the direct start must never go through a shell')
+  assert.match(body, /spawnSeasonClientProcess\(variant\.executable, variant\.args/, 'the direct start must use the spawn helper')
+  assert.match(body, /fortniteClientProbe\(\)/, 'an already running client must be adopted')
+  assert.match(
+    body,
+    /const owned = await executablePids\(executable\)/,
+    'only this season exact client may be adopted',
+  )
+  assert.doesNotMatch(
+    body,
+    /processPidsByImage\(\[CLIENT_EXE\]\)/,
+    'adoption must never grab a different build client',
+  )
+  assert.doesNotMatch(
+    body,
+    /A different Fortnite build is already running/,
+    'a junction path must not be reported as another build',
+  )
+  assert.match(body, /registerDirectGameSession\(id, entry, child\)/)
+  assert.match(
+    MAIN,
+    /function registerDirectGameSession\(id, entry, child = null\)[\s\S]{0,1600}?arc:build-exited/,
+    'the card must learn when the directly started client exits',
+  )
+  const wrapperAt = MAIN.indexOf('async function openProviderSeasonEntry(')
+  assert.ok(wrapperAt > 0, 'Play needs one launcher-or-direct entry point')
+  const wrapper = MAIN.slice(wrapperAt, MAIN.indexOf('async function launchOnlineProvider(', wrapperAt))
+  assert.match(wrapper, /openProviderLauncherEntry\(providerId, options\)/)
+  assert.match(wrapper, /startSeasonClientDirect\(\{/, 'Play must fall back to the season client')
+  assert.match(
+    wrapper,
+    /if \(launchOptions\.signInOnly === true\) return handoff/,
+    'a sign-in request must never start the game',
+  )
+  assert.match(
+    MAIN,
+    /async function launchOnlineProvider\(payload\)[\s\S]{0,4000}?openProviderSeasonEntry\(providerId/,
+    'the online route must use the launcher-or-direct entry point',
+  )
+  assert.match(
+    MAIN,
+    /ipcMain\.handle\('arc:open-provider-launcher', \(_event, providerId, options = \{\}\) =>\r?\n\s*openProviderSeasonEntry\(providerId, options\),/,
+    'the season card must reach the launcher-or-direct entry point',
+  )
+  const watchAt = MAIN.indexOf('function watchCommunityGameStart({')
+  const watchBody = MAIN.slice(watchAt, MAIN.indexOf('function watchCommunityLauncherExit(', watchAt))
+  assert.match(watchBody, /startSeasonClientDirect\(\{/, 'the wait must fall back to the client itself')
+  assert.match(watchBody, /directFallbackMs = 15_000/, 'the launcher gets a bounded chance first')
+  assert.match(
+    watchBody,
+    /!directAttempted && Date\.now\(\) >= directAt && gameFolder/,
+    'the client is started once the launcher had its chance',
+  )
+  assert.match(
+    watchBody,
+    /isCompanionLauncherVisible\(windowPid\)/,
+    'a visible launcher sign-in page must never be covered by a direct start',
+  )
+  assert.match(
+    watchBody,
+    /cancelled: \(\) => companionGameWaits\.get\(id\) !== token/,
+    'Stop must cancel an in-flight direct start',
+  )
+  assert.match(
+    watchBody,
+    /findCompanionWindowPid\(\[pid, \.\.\.launcherPids\]\)/,
+    'multi-process launchers must be checked through every launcher PID',
+  )
+  assert.match(
+    watchBody,
+    /const lateWindow = await findCompanionWindowPid\(\[pid, \.\.\.latePids\]\)/,
+    'the launcher must be re-checked after the direct spawn',
+  )
+  assert.match(
+    read('electron/companionAutomation.cjs'),
+    /async function isCompanionLauncherVisible\(pid\)/,
+    'the launcher visibility probe must exist',
+  )
+  assert.match(
+    wrapper,
+    /if \(communityProfile\?\.external !== true\) return handoff/,
+    'the direct fallback must never replace a managed provider injector',
+  )
+  assert.match(
+    MAIN,
+    /const requestedBuildId = String\(launchOptions\.buildId \|\| launchOptions\.id \|\| ''\)\.trim\(\)/,
+    'the season card sends id, not buildId, so both names must resolve',
+  )
+  assert.match(MAIN, /companionBuildIds\.set\(id, requestedBuildId\)/)
+  assert.match(
+    MAIN,
+    /if \(probe\.ok === true && probe\.running === true\) \{\s*watchForExit\(\)/,
+    'a self-restarted client must keep its exit report',
+  )
+  assert.match(
+    wrapper,
+    /buildId: launchOptions\.buildId \|\| launchOptions\.id \|\| ''/,
+    'the direct start must be tracked under the card season id',
+  )
+  assert.match(body, /if \(cancelled\(\)\) throw new Error\('This launch was cancelled\.'\)/)
+  assert.match(
+    MAIN,
+    /if \(signInOnly && waiting\) \{[\s\S]{0,600}?revealCompanionSignInWindow\(imported\.pid/,
+    'a directLaunch sign-in must show the launcher, not start the game',
+  )
+  // An installed external season must be startable even when its project is
+  // rotated to another season; the badge may stay honest, but Play must work.
+  assert.match(
+    read('src/components/ActiveBuildCard.tsx'),
+    /const installedExternalRoute = Boolean\(/,
+    'the card must offer Play for an installed external season',
+  )
+  assert.match(APP, /const installedExternalProvider = installed\[build\.id\]/)
+  assert.match(APP, /!serverSelections\[build\.id\] &&\s*installedExternalProvider/)
+  assert.match(APP, /await startOnlineProvider\(build, installedExternalProvider\)/)
+  // The renderer must show the season opening, not a launcher.
+  assert.match(APP, /result\.gameStarted === true/, 'the card must handle a direct season start')
+  assert.match(APP, /started this community season directly/, 'the toast must name the direct start')
+  assert.match(APP, /id: build\.id, version: build\.version, folder: build\.path/, 'Retrac must send its season id')
+  assert.doesNotMatch(APP, /Retrac is not required for this launch/, 'a direct start must not promise online play')
+  assert.match(read('src/lib/companionLaunch.ts'), /\n    id: build\.id,/, 'the payload must carry the season id')
+  assert.match(read('src/lib/launch.ts'), /gameStarted\?: boolean/, 'the renderer must receive the direct-start result')
 }
 
 function testInstallRoutePolicy() {
@@ -3417,6 +3565,7 @@ async function run() {
   testEraAddsChapter1Season1Route()
   testDiscordSeasonDownloadsItsExactArchive()
   testCompanionLaunchPayload()
+  testDirectSeasonStart()
   testInstallRoutePolicy()
   testBuildDownloadOwnership()
   testInstallSeasonRequiresExplicitClick()

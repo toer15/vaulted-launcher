@@ -505,7 +505,18 @@ export function ActiveBuildCard({
       // itself. Only a build with no source at all still points at the server.
       !hasDownloadSource,
   )
-  const companionSeason = externalHero || runtimeRequired || discordSetupEligible
+  // An installed season whose community launcher owns this build is a real
+  // online route even when the project's status page is down or has rotated to
+  // another season. Play still hands it the exact build; main starts the
+  // client itself if that launcher cannot.
+  const installedExternalRoute = Boolean(
+    isInstalled &&
+      playMode?.availability === 'launcher' &&
+      playMode?.providerLabel &&
+      playMode?.communityRouteLocked !== true,
+  )
+  const companionSeason =
+    externalHero || runtimeRequired || discordSetupEligible || installedExternalRoute
   const stepOneComplete = runtimeRequired ? runtimeReady : Boolean(discordGateVerified || launcherDetected)
   const setupBanner =
     !archived && state === 'missing'
@@ -572,7 +583,7 @@ export function ActiveBuildCard({
       ? `ONLINE · ${liveServers} ${liveServers === 1 ? 'SERVER' : 'SERVERS'}`
       : communityHosted
         ? 'ONLINE · DISCORD'
-        : externalHero || playMode?.externalAvailable
+        : externalHero || playMode?.externalAvailable || installedExternalRoute
           ? 'LAUNCHER'
           : 'ONLINE UNAVAILABLE'
   // A LAUNCHER or ONLINE · DISCORD pill is a playable route; ONLINE UNAVAILABLE
@@ -603,8 +614,10 @@ export function ActiveBuildCard({
         : heroHealth.state === 'link'
           ? heroHealth.linkLabel || 'LAUNCHER'
           : 'CHECKING'
-    : seasonStatusLabel(playMode)
-  const onlineUnavailable = onlineIsUnavailable(playMode)
+    : installedExternalRoute
+      ? 'LAUNCHER'
+      : seasonStatusLabel(playMode)
+  const onlineUnavailable = onlineIsUnavailable(playMode) && !installedExternalRoute
   // A real Discord community whose launcher runs another build keeps the red
   // pill, but the copy names that host instead of claiming nobody runs it.
   const communityLockedLabel =
@@ -615,7 +628,11 @@ export function ActiveBuildCard({
     ? communityLockedMessage(communityLockedLabel)
     : ONLINE_UNAVAILABLE_MESSAGE
   const onlineUnavailableForPlay =
-    onlineUnavailable && isInstalled && !busy && state !== 'running'
+    onlineUnavailable &&
+    isInstalled &&
+    !busy &&
+    state !== 'running' &&
+    !installedExternalRoute
   const statusTone = statusToneFor(heroHealth, playMode, onlineStatus)
   const heroStatusTitle = onlineUnavailable
     ? unavailableMessage

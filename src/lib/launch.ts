@@ -91,6 +91,9 @@ export interface WindowControls {
 export interface OnlineProviderLaunchResult {
   installed: boolean
   launched: boolean
+  /** main started the downloaded client itself because no launcher could */
+  gameStarted?: boolean
+  direct?: boolean
   providerId?: string
   name?: string
   pid?: number | null
@@ -582,6 +585,8 @@ export interface LauncherBridge {
   openProviderLauncher?(
     providerId: string,
     options?: {
+      /** season card id, so a directly started client is tracked by Stop */
+      id?: string
       version?: string
       gameVersion?: string
       name?: string
@@ -607,6 +612,9 @@ export interface LauncherBridge {
     autoPlay?: boolean
     /** the launcher is on its account page; its window was revealed */
     signInRequired?: boolean
+    /** main started the downloaded client itself; no launcher is involved */
+    gameStarted?: boolean
+    direct?: boolean
     /** the community step is required because no launcher is installed */
     community?: boolean
     /** invite the in-app community dialog can show; never opened by VAULTED */
