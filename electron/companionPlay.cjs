@@ -7,7 +7,7 @@
  * launcher's own library at that folder and invokes the launcher's own launch
  * action, using the API/UI each project actually ships:
  *
- *   Era       library.list + game.launch (library.addExisting via native picker)
+ *   Era       library.json entry + library.list + game.launch
  *   Hydro     seasons.json + game:launch
  *   Neo       getSession + getLibrary/import_neo_build + launch_neo_build
  *   Omen      LauncherManager.LibraryManager + LaunchBuild
@@ -15,11 +15,12 @@
  *   Retrac    persisted library entry + the launcher's own build tile
  *   Eon       %LOCALAPPDATA%\EonLauncherV2\Settings.ini + native Play button
  *
- * Everything is local. The launcher window is already hidden; when a one-time
- * sign-in or launcher update is required the caller reveals that exact window
- * and calls back once the player is done.
+ * Everything is local. The launcher window is already hidden; only a one-time
+ * account gate reveals that exact window. A missing library entry is seeded on
+ * disk and an update is reported without putting the launcher on screen.
  */
 
+const crypto = require('node:crypto')
 const fs = require('node:fs')
 const path = require('node:path')
 const { execFile } = require('node:child_process')
@@ -74,6 +75,14 @@ function sameFolder(left, right) {
   const b = normalizePath(right)
   if (!a || !b) return false
   return a === b || a.endsWith(`\\${b}`) || b.endsWith(`\\${a}`)
+}
+
+/** One build root may be the season folder itself or a nested game root. */
+function sameBuildFolder(left, right) {
+  const a = normalizePath(left)
+  const b = normalizePath(right)
+  if (!a || !b) return false
+  return a === b || a.startsWith(`${b}\\`) || b.startsWith(`${a}\\`)
 }
 
 function communityJunction(folder) {
@@ -179,42 +188,80 @@ async function eraLaunch(page, buildId) {
   )
 }
 
-/** Drive Era's own native folder picker to add the exact downloaded build. */
-async function eraAddExisting(page, launcherPid, folder) {
-  const started = await evaluate(
-    page,
-    `(() => {
-      try {
-        window.__vaultedEraAdd = window.era.invoke('library.addExisting');
-        return 'started';
-      } catch (error) { return String(error && error.message || error); }
-    })()`,
-  )
-  if (started !== 'started') return false
-  await delay(1_200)
-  const picked = await pickFolderInNativeDialog(launcherPid, folder)
-  if (!picked) return false
-  const deadline = Date.now() + 20_000
-  while (Date.now() < deadline) {
-    const list = await eraLibrary(page).catch(() => [])
-    if (list.some((entry) => sameFolder(entry.directory, folder))) return true
-    await delay(800)
-  }
-  return false
+function eraLibraryPath() {
+  const base = process.env.APPDATA
+  return base ? path.join(base, 'Era Launcher', 'library.json') : ''
 }
 
-async function playEra({ page, launcherPid, folder, build, allowImport = true }) {
+/**
+ * Put the exact downloaded folder into Era's library file before Era is asked
+ * to launch it. Era's `library.addExisting` opens a native folder dialog on
+ * the desktop, which is the one part of Play that used to become visible even
+ * while the launcher itself was hidden. Its library is a plain JSON file, so
+ * VAULTED can add the entry headlessly and let Era's own `game.launch` do the
+ * authentication and anticheat work.
+ */
+function ensureEraLibraryEntry(folder) {
+  const file = eraLibraryPath()
+  const resolved = resolveGameFolder(folder)
+  if (!file || !resolved.executable) return { ok: false, written: false }
+  let library = { v: 1, builds: [] }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ok: false, written: false }
+    }
+    library = parsed
+  } catch (error) {
+    // A missing file is created from scratch; an unreadable one is left alone
+    // so VAULTED never destroys the player's library to force a launch.
+    if (error?.code !== 'ENOENT') return { ok: false, written: false }
+  }
+  if (!Array.isArray(library.builds)) {
+    if (library.builds !== undefined) return { ok: false, written: false }
+    library.builds = []
+  }
+  const existing = library.builds.find((entry) =>
+    sameBuildFolder(entry?.directory, resolved.root) || sameBuildFolder(entry?.directory, folder),
+  )
+  if (existing) return { ok: true, written: false }
+  const now = new Date().toISOString()
+  library.builds.push({
+    id: crypto.randomUUID(),
+    directory: resolved.root,
+    added_at: now,
+    last_played_at: null,
+    play_seconds: 0,
+    verified_at: now,
+  })
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const temp = `${file}.vaulted.tmp`
+    fs.writeFileSync(temp, JSON.stringify(library, null, 2), 'utf8')
+    fs.renameSync(temp, file)
+    return { ok: true, written: true }
+  } catch {
+    return { ok: false, written: false }
+  }
+}
+
+async function playEra({ page, folder, build }) {
+  const seeded = ensureEraLibraryEntry(folder)
+  if (!seeded.ok) return { status: 'needs-import', detail: 'era-library-write' }
+  // Era normally reads library.json on every `library.list`; the brief settle
+  // covers a launcher that had the file open at the moment of the atomic write.
+  if (seeded.written) await delay(150)
   const list = await eraLibrary(page)
-  const entry = list.find((candidate) => sameFolder(candidate.directory, folder))
+  const entry = list.find((candidate) => sameBuildFolder(candidate.directory, folder))
   if (!entry) {
-    if (!allowImport) return { status: 'needs-import', detail: 'era-library' }
-    const imported = await eraAddExisting(page, launcherPid, folder)
-    if (!imported) return { status: 'needs-import', detail: 'era-library' }
-    const refreshed = await eraLibrary(page)
-    const added = refreshed.find((candidate) => sameFolder(candidate.directory, folder))
-    if (!added) return { status: 'needs-import', detail: 'era-library' }
-    const launched = await eraLaunch(page, added.id)
-    return launched?.ok ? { status: 'played', build } : { status: 'failed', detail: launched?.error }
+    // Era can hold the library it loaded at startup. Reload once after the seed
+    // so its own `library.list` reads the entry from disk; the outer Play loop
+    // keeps the window hidden and retries on the fresh page.
+    if (seeded.written) {
+      await evaluate(page, 'location.reload()').catch(() => {})
+      return { status: 'reload', detail: 'era-library-reload' }
+    }
+    return { status: 'needs-import', detail: 'era-library' }
   }
   const launched = await eraLaunch(page, entry.id)
   return launched?.ok ? { status: 'played', build } : { status: 'failed', detail: launched?.error }
@@ -546,8 +593,9 @@ async function playRetrac({ page, folder, build, manifestId = '' }) {
     10_000,
   )
   // The router paints a shell before its route text; never seed the library
-  // over the launcher's required-update screen.
-  await delay(1_200)
+  // over the launcher's required-update screen. The retry loop covers a slower
+  // first paint, so Play does not sit on a fixed multi-second wait.
+  await delay(250)
   const buildName = KNOWN_BUILD_NAMES[build.version] || `Fortnite ${build.version}`
   const expression = `(async () => {
     const folder = ${JSON.stringify(folder)};
@@ -828,65 +876,6 @@ async function playGeneric({ page, folder, build }) {
     : { status: 'unsupported', detail: clicked?.reason || 'generic-play-button' }
 }
 
-/* ------------------------------------------------- native folder picker --- */
-
-const DIALOG_TYPES = `
-Add-Type -AssemblyName System.Windows.Forms
-Add-Type @"
-using System;
-using System.Text;
-using System.Runtime.InteropServices;
-public class VaultedPicker {
-  public delegate bool EnumProc(IntPtr h, IntPtr l);
-  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
-  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
-  [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr h, StringBuilder s, int n);
-  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int cmd);
-}
-"@
-function Find-VaultedDialog([int]$targetPid) {
-  $script:found = [IntPtr]::Zero
-  $cb = [VaultedPicker+EnumProc]{
-    param($h, $l)
-    $owner = [uint32]0
-    [void][VaultedPicker]::GetWindowThreadProcessId($h, [ref]$owner)
-    if ($owner -eq $targetPid) {
-      $name = New-Object System.Text.StringBuilder 64
-      [void][VaultedPicker]::GetClassName($h, $name, 64)
-      if ($name.ToString() -eq '#32770') { $script:found = $h; return $false }
-    }
-    return $true
-  }
-  [void][VaultedPicker]::EnumWindows($cb, [IntPtr]::Zero)
-  return $script:found
-}
-`
-
-async function pickFolderInNativeDialog(pid, folder) {
-  if (process.platform !== 'win32') return false
-  const safePid = Math.max(1, Math.floor(Number(pid) || 0))
-  const escaped = String(folder).replace(/'/g, "''")
-  const script = `${DIALOG_TYPES}
-$dialog = Find-VaultedDialog ${safePid}
-if ($dialog -eq [IntPtr]::Zero) { 'NO_DIALOG'; exit 2 }
-[void][VaultedPicker]::ShowWindow($dialog, 9)
-[void][VaultedPicker]::SetForegroundWindow($dialog)
-Start-Sleep -Milliseconds 350
-[System.Windows.Forms.SendKeys]::SendWait('^l')
-Start-Sleep -Milliseconds 250
-Set-Clipboard -Value '${escaped}'
-[System.Windows.Forms.SendKeys]::SendWait('^v')
-Start-Sleep -Milliseconds 250
-[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-Start-Sleep -Milliseconds 900
-[System.Windows.Forms.SendKeys]::SendWait('{ENTER}')
-'PICKED'
-`
-  const { output } = await runPowerShell(script, 25_000)
-  return output === 'PICKED'
-}
-
 /* ------------------------------------------------------- native buttons --- */
 
 /** Invoke a native WinUI/WPF button by its accessible name, without a cursor. */
@@ -1054,6 +1043,7 @@ module.exports = {
   clickNativeLaunchButton,
   communityJunction,
   detectGameBuild,
+  ensureEraLibraryEntry,
   launcherSignInState,
   playCompanionBuild,
   prepareEonConfig,

@@ -155,7 +155,7 @@ const companionPlayRuns = new Map()
 
 /**
  * Keep a companion launcher invisible for its whole session: immediately after
- * spawn, then once a second in case Flutter recreates or restores its window
+ * spawn, then twice a second in case Flutter recreates or restores its window
  * when the game starts. The player must only ever see VAULTED and Fortnite.
  */
 function startCompanionWindowHider(providerId, pid) {
@@ -167,7 +167,7 @@ function startCompanionWindowHider(providerId, pid) {
     void hideCompanionLauncher(pid)
   }
   hide()
-  state.timer = setInterval(hide, 1_000)
+  state.timer = setInterval(hide, 500)
   state.timer.unref?.()
   companionWindowHiders.set(id, state)
   return state
@@ -3013,8 +3013,9 @@ function beginCompanionGameWatch({ providerId, launcherPid, launcherNames = [], 
 /**
  * Point the companion launcher at VAULTED's exact downloaded folder and press
  * its own Play. It runs while the launcher stays hidden. Only a one-time
- * sign-in, launcher update or missing library entry reveals that exact window;
- * once the launcher accepts the build it is hidden again for the session.
+ * account gate reveals that exact window; a missing library entry and every
+ * update are handled invisibly or reported, never by opening the launcher over
+ * the game. Once the launcher accepts the build it is hidden again.
  */
 const COMPANION_PLAY_TIMEOUT_MS = 10 * 60_000
 
@@ -3033,10 +3034,9 @@ function beginCompanionAutoPlay({
   if (!id || !folder || !Number.isInteger(pid) || pid <= 0) return null
   const token = Symbol(id)
   companionPlayRuns.set(id, token)
-  // The launch path may have started a periodic hider; stop it so the one
-  // legitimate sign-in reveal is not undone one second later. A successful
-  // auto-Play hides the launcher again explicitly.
-  stopCompanionWindowHider(id)
+  // Keep the launch path's periodic hider active. It is stopped only for the
+  // one legitimate account reveal or an off-screen UIA click, then restored on
+  // every non-sign-in exit so a hidden launcher cannot be left shown.
   void (async () => {
     // Await the initial hide before a sign-in reveal can run; otherwise the
     // hide PowerShell can land after the reveal and leave Eon invisible.
@@ -3044,8 +3044,14 @@ function beginCompanionAutoPlay({
     let revealed = false
     let warmed = false
     let importAttempts = 0
+    let unsupportedAttempts = 0
     let attentionNotified = false
+    const hideAndWatch = async () => {
+      await hideCompanionLauncher(pid)
+      startCompanionWindowHider(id, pid)
+    }
     const revealLauncher = async (options = {}) => {
+      stopCompanionWindowHider(id)
       if (!warmed) {
         warmed = await warmCompanionLauncherWindow(pid, {
           width: 1200,
@@ -3054,7 +3060,23 @@ function beginCompanionAutoPlay({
           waitMs: 350,
         })
       }
-      return showCompanionLauncher(pid, options)
+      const shown = await showCompanionLauncher(pid, options)
+      if (!shown) startCompanionWindowHider(id, pid)
+      return shown
+    }
+    /** A never-signed-in launcher may have no DevTools page to read. */
+    const signedOut = async () => {
+      // A cold launcher can need more than the Play page probe to paint its
+      // account gate. This runs only on the fallback path, never on a ready
+      // page, so it does not add startup latency to a normal launch.
+      const fromPage = await launcherSignInState(port, { timeoutMs: 2_000 })
+      if (fromPage !== null) return fromPage
+      try {
+        const fromDisk = await readLauncherSession(id)
+        return fromDisk?.signedIn === false
+      } catch {
+        return false
+      }
     }
     const deadline = Date.now() + COMPANION_PLAY_TIMEOUT_MS
     while (Date.now() < deadline) {
@@ -3081,7 +3103,7 @@ function beginCompanionAutoPlay({
         executable,
         launcherPid: pid,
         allowImport: importAttempts < 2,
-        pageTimeoutMs: 8_000,
+        pageTimeoutMs: 3_000,
       })
       if (result?.status === 'played' || result?.status === 'clicked') {
         await hideCompanionLauncher(pid)
@@ -3089,7 +3111,7 @@ function beginCompanionAutoPlay({
         return
       }
       if (result?.status === 'reload') {
-        await delay(1_500)
+        await delay(500)
         continue
       }
       if (result?.status === 'native') {
@@ -3107,11 +3129,15 @@ function beginCompanionAutoPlay({
         }
         // Eon builds no UI Automation tree while hidden, so keep the window
         // off-screen and shown for the UIA Play click; the player sees nothing.
-        if (id === 'eon' && !revealed) await showCompanionLauncherOffscreen(pid)
+        // The periodic hider would undo that within a second, so it is paused
+        // only for this click and restored before any other path continues.
+        if (id === 'eon' && !revealed) {
+          stopCompanionWindowHider(id)
+          await showCompanionLauncherOffscreen(pid)
+        }
         const click = await clickNativeLaunchButton(pid, { pattern: 'launch|play|start' })
         if (click.clicked) {
-          await hideCompanionLauncher(pid)
-          startCompanionWindowHider(id, pid)
+          await hideAndWatch()
           return
         }
         if (click.reason === 'needs-sign-in' && !revealed) {
@@ -3119,58 +3145,130 @@ function beginCompanionAutoPlay({
           await delay(2_500)
           continue
         }
+        // The click may have moved the window off-screen; put the launcher back
+        // under the hider before the generic path retries the page.
+        await hideAndWatch()
       }
       if (result?.status === 'unsupported') {
-        // The process was already running without a DevTools endpoint. A
-        // native Play click still works for a single-window launcher; otherwise
-        // the one-time sign-in window is the only honest fallback.
+        // A launcher that started without a DevTools endpoint can still be
+        // driven by its native Play button while its window sits off every
+        // monitor. Never put the launcher on screen just because the bridge is
+        // missing; only a real account gate is allowed to reveal it.
+        stopCompanionWindowHider(id)
+        await showCompanionLauncherOffscreen(pid)
         const click = await clickNativeLaunchButton(pid, { pattern: 'play|launch|start' })
         if (click.clicked) {
-          await hideCompanionLauncher(pid)
-          startCompanionWindowHider(id, pid)
+          await hideAndWatch()
           return
         }
-        if (!revealed) {
-          revealed = await revealLauncher({ attempts: 10, waitMs: 500 })
+        const needsSignIn =
+          click.reason === 'needs-sign-in' ? true : await signedOut()
+        if (needsSignIn === true) {
+          revealed = (await revealLauncher({ attempts: 10, waitMs: 500 })) || revealed
+          if (!attentionNotified) {
+            attentionNotified = true
+            send('arc:companion-play-attention', {
+              providerId: id,
+              message: 'The launcher is waiting for sign-in. Finish signing in, then press Play again.',
+            })
+          }
+          await delay(1_500)
+          continue
         }
-        if (result.detail === 'no-bridge' || result.detail === 'generic-play-button') return
-        await delay(2_500)
+        if (!attentionNotified) {
+          attentionNotified = true
+          send('arc:companion-play-attention', {
+            providerId: id,
+            message: 'The launcher did not expose a Play action. Finish its one-time setup, then press Play again.',
+          })
+        }
+        // A cold WebView can miss the first page probe. Hide it again and let
+        // the loop retry a few times instead of leaving the card on Starting
+        // for the full ten-minute session timeout.
+        unsupportedAttempts += 1
+        await hideAndWatch()
+        if (unsupportedAttempts >= 4) return
+        await delay(1_000)
         continue
       }
-      if (result?.status === 'needs-import') importAttempts += 1
-      if (!revealed) {
-        revealed = await revealLauncher({ attempts: 10, waitMs: 500 })
+      if (result?.status === 'needs-import') {
+        importAttempts += 1
+        // A missing library entry can be the first-run account page under a
+        // launcher that has no Play card yet. Probe for sign-in before calling
+        // it setup and dead-ending the player.
+        const needsSignIn = await signedOut()
+        if (needsSignIn === true) {
+          revealed = (await revealLauncher({ attempts: 10, waitMs: 500 })) || revealed
+          if (!attentionNotified) {
+            attentionNotified = true
+            send('arc:companion-play-attention', {
+              providerId: id,
+              message: 'The launcher is waiting for sign-in. Finish signing in, then press Play again.',
+            })
+          }
+          await delay(1_500)
+          continue
+        }
+        if (!attentionNotified) {
+          attentionNotified = true
+          send('arc:companion-play-attention', {
+            providerId: id,
+            message: 'The launcher is not ready to play this build yet. Finish its setup, then press Play again.',
+          })
+        }
+        // Era/Hydro/Omen/Retrac are seeded directly on disk. Give a slow
+        // launcher a few hidden attempts, then stop instead of opening its
+        // setup window over the game.
+        if (importAttempts >= 3) {
+          await hideAndWatch()
+          return
+        }
+        await delay(500)
+        continue
       }
-      const attention =
-        result?.status === 'needs-sign-in'
-          ? 'The launcher is waiting for sign-in. Finish signing in, then press Play again.'
-          : result?.status === 'needs-update'
-            ? 'The launcher needs its update finished before it can play this build. Finish the update, then press Play again.'
-            : result?.status === 'needs-import'
-              ? 'The launcher is not ready to play this build yet. Finish its setup, then press Play again.'
-              : ''
-      if (attention && !attentionNotified) {
-        // Stop the card saying "Starting…" while the launcher sits on an
-        // account or update page. The window is already revealed above; tell
-        // the renderer to show the gate instead of waiting for a game that
-        // cannot start yet.
+      if (result?.status === 'needs-sign-in') {
+        revealed = (await revealLauncher({ attempts: 10, waitMs: 500 })) || revealed
+        if (!attentionNotified) {
+          attentionNotified = true
+          send('arc:companion-play-attention', {
+            providerId: id,
+            message: 'The launcher is waiting for sign-in. Finish signing in, then press Play again.',
+          })
+        }
+        await delay(1_500)
+        continue
+      }
+      const needsSignIn = await signedOut()
+      if (needsSignIn === true) {
+        revealed = (await revealLauncher({ attempts: 10, waitMs: 500 })) || revealed
+        if (!attentionNotified) {
+          attentionNotified = true
+          send('arc:companion-play-attention', {
+            providerId: id,
+            message: 'The launcher is waiting for sign-in. Finish signing in, then press Play again.',
+          })
+        }
+        await delay(1_500)
+        continue
+      }
+      if (!attentionNotified) {
         attentionNotified = true
         send('arc:companion-play-attention', {
           providerId: id,
-          message: attention,
+          message:
+            result?.status === 'needs-update'
+              ? 'The launcher needs its update finished before it can play this build. Finish the update, then press Play again.'
+              : 'The launcher could not start this build automatically. Press Stop, then try Play again.',
         })
       }
-      // Keep trying while the player signs in or updates the launcher. The
-      // moment the launcher accepts the build, VAULTED hides it again.
-      await delay(result?.status === 'needs-sign-in' ? 2_500 : 3_000)
+      await delay(1_500)
     }
-    if (revealed) {
-      send('arc:companion-play-timeout', {
-        providerId: id,
-        message:
-          "VAULTED could not finish the launcher's Play action automatically. Sign in or update the launcher, then press Start again.",
-      })
-    }
+    if (!revealed) await hideAndWatch()
+    send('arc:companion-play-timeout', {
+      providerId: id,
+      message:
+        "VAULTED could not finish the launcher's Play action automatically. Finish its one-time setup, then press Start again.",
+    })
   })()
   return { waiting: true }
 }
@@ -7788,13 +7886,13 @@ function providerAccountIssue(profile, error) {
   }
 }
 
-const EXTERNAL_LAUNCH_STABILITY_MS = 4_000
+const EXTERNAL_LAUNCH_STABILITY_MS = 1_000
 
 /**
  * Start an external project's launcher and prove it is actually alive.
  *
  * A broken or half-uninstalled launcher (a Flutter app missing its bundled
- * `data` folder, for example) starts and exits within a second. Reporting that
+ * `data` folder, for example) starts and exits almost at once. Reporting that
  * as a running season leaves the card on "Running" with no window open and no
  * game process for the session monitor to watch, so the early exit is captured
  * here instead.
@@ -7830,12 +7928,16 @@ function spawnExternalLauncher(executable, args, options = {}) {
         }),
       })
       if (child.pid) {
+        // Attach the exit watcher before the stability wait ends, otherwise a
+        // bootstrapper that exits just after the wait could be mistaken for a
+        // broken install (or missed entirely).
+        if (typeof options.onSpawn === 'function') options.onSpawn(child)
         // The Flutter window appears during the stability wait below, before
         // the provider-scoped hider exists. Keep hiding it from the first
         // moment so even a launcher that shows itself cannot flash on screen.
         const earlyPid = child.pid
         void hideCompanionLauncher(earlyPid)
-        earlyHide = setInterval(() => void hideCompanionLauncher(earlyPid), 400)
+        earlyHide = setInterval(() => void hideCompanionLauncher(earlyPid), 200)
         earlyHide.unref?.()
         stopEarlyHide = setTimeout(() => clearInterval(earlyHide), 12_000)
         stopEarlyHide.unref?.()
@@ -7931,7 +8033,13 @@ async function openProviderLauncherEntry(providerId, options = {}) {
      * only after it survives. `repair` runs the provider's own installer and
      * returns the executable that is now on disk.
      */
-    const startVisibleLauncher = async (executablePaths, args, repair = null, names = [], preferredPid = 0) => {
+    const startHiddenProviderLauncher = async (
+      executablePaths,
+      args,
+      repair = null,
+      names = [],
+      preferredPid = 0,
+    ) => {
       const candidates = (Array.isArray(executablePaths) ? executablePaths : [executablePaths]).filter(
         Boolean,
       )
@@ -7983,12 +8091,28 @@ async function openProviderLauncherEntry(providerId, options = {}) {
             bridgePort: launchBridgePort,
             folder: buildFolder,
             providerId: id,
+            onSpawn: (child) => watchCommunityLauncherExit(id, child, names),
           })
           if (attempt.error) {
             lastError = attempt.error
             continue
           }
-          if (attempt.exitCode === null) return attempt
+          if (attempt.exitCode === null) {
+            // The stability wait can end just before a broken launcher exits.
+            // Check liveness again before reporting it as a running season.
+            if (attempt.child?.pid && !processAlive(attempt.child.pid)) {
+              // A bootstrapper may exit before its real child is visible under
+              // the launcher name. Give that handoff a short grace before
+              // declaring the installation broken; normal launches do not pay
+              // this delay because the parent is alive.
+              await delay(700)
+              const raced = await adoptRunning()
+              if (raced) return raced
+              lastExit = -1
+              continue
+            }
+            return attempt
+          }
           lastExit = attempt.exitCode
           const raced = await adoptRunning()
           if (raced) return raced
@@ -8026,10 +8150,9 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         }
       }
       launch.child.unref()
-      // Visible on purpose: this launcher is how the player starts the game.
-      // Only a managed provider's background companion (startCompanionLauncher)
-      // is hidden. The session monitor keeps this launcher alive for the whole
-      // game session and closes it after Fortnite exits or on Stop.
+      // The launcher is background plumbing: it starts hidden, its Play is
+      // driven through the bridge/UI Automation, and the session monitor keeps
+      // it alive for the whole game without ever putting it over VAULTED.
       registerProviderLauncher(id, launch.child, {
         bridgePort: launchBridgePort,
         folder: buildFolder,
@@ -8062,8 +8185,8 @@ async function openProviderLauncherEntry(providerId, options = {}) {
     const prepared = id === 'eon' ? null : companionPrepareSessions.get(id)
     if (prepared?.pid) {
       // The launcher has been preparing off-screen since the download. Play
-      // now selects the exact downloaded folder and presses its own Play; it
-      // stays hidden unless a one-time sign-in or update is required.
+      // now selects the exact downloaded folder and presses its own Play; only
+      // a real account gate puts that window on screen.
       const preparedFolder = buildFolder || prepared.folder || ''
       const preparedNames =
         Array.isArray(prepared.launcherNames) && prepared.launcherNames.length > 0
@@ -8117,7 +8240,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         }
         // A launcher already on its account page cannot auto-Play. Reveal the
         // window and return a sign-in result so Play is not left on Starting.
-        const signInState = await launcherSignInState(prepared.port)
+        const signInState = await launcherSignInState(prepared.port, { timeoutMs: 750 })
         if (signInState === true) {
           stopCompanionWindowHider(id)
           const revealed = await revealCompanionSignInWindow(preparedPid, preparedNames)
@@ -8170,9 +8293,9 @@ async function openProviderLauncherEntry(providerId, options = {}) {
           path: prepared.executable,
           pid: preparedPid,
           tracked: true,
-          // A launcher without a DevTools endpoint cannot be automated while
-          // hidden; its one-time sign-in window is shown instead.
-          visible: !prepared.port,
+          // A launcher without a DevTools endpoint is driven off-screen with
+          // UI Automation; only a real account gate may become visible.
+          visible: false,
           autoPlay: true,
           waitingForGame: true,
         }
@@ -8368,7 +8491,9 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         if (started.pid && buildFolder) {
           // Detect an account gate before starting the hidden Play automation.
           // Revealing the launcher is the only useful action while it is shown.
-          const signInState = await launcherSignInState(started.bridgePort || 0)
+          const signInState = await launcherSignInState(started.bridgePort || 0, {
+            timeoutMs: 750,
+          })
           if (signInState === true) {
             stopCompanionWindowHider(id)
             const revealed = await revealCompanionSignInWindow(started.pid, launcherNames)
@@ -8416,7 +8541,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
       try {
         const preferredPid =
           id === 'eon' && !eonSetup?.restart ? eonSetup?.pids?.[0] || 0 : 0
-        const started = await startVisibleLauncher(
+        const started = await startHiddenProviderLauncher(
           launcherCandidates,
           args,
           repairRuntime,
@@ -8442,7 +8567,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         try {
           // No installer metadata exists for this community, so an early exit
           // is reported instead of being silently repaired.
-          const started = await startVisibleLauncher(
+          const started = await startHiddenProviderLauncher(
             installedExecutables(launcherMetadata),
             [],
             null,

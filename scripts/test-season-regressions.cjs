@@ -1046,11 +1046,11 @@ function testOnlineRoutes() {
   const externalHandoff = MAIN.slice(openAt, launchAt)
   assert.match(
     externalHandoff,
-    /registerProviderLauncher\(id, launch\.child, \{[\s\S]{0,300}?\}\)\r?\n\s*startCompanionWindowHider\(id, launch\.child\.pid\)\r?\n\s*startCompanionSessionMonitor\(id, current\)/,
+    /registerProviderLauncher\(id, launch\.child, \{[\s\S]{0,300}?\}\)[\s\S]{0,300}?startCompanionWindowHider\(id, launch\.child\.pid\)[\s\S]{0,300}?startCompanionSessionMonitor\(id, current\)/,
     'an external launcher must be hidden and closed after the game exits',
   )
   assert.match(MAIN, /function startCompanionWindowHider\(providerId, pid\)/)
-  assert.match(MAIN, /state\.timer = setInterval\(hide, 1_000\)/)
+  assert.match(MAIN, /state\.timer = setInterval\(hide, 500\)/)
   assert.match(MAIN, /stopCompanionWindowHider\(id\)/, 'Stop must stop the window hider')
   const companionAt = MAIN.indexOf('async function startCompanionLauncher(')
   assert.ok(companionAt > 0, 'the managed companion launcher start is missing')
@@ -1063,7 +1063,7 @@ function testOnlineRoutes() {
   // A launcher that dies on startup (half-uninstalled) must never be reported
   // as a running season: Start has to notice the early exit and repair the
   // install once through the provider's own setup.
-  assert.match(MAIN, /const EXTERNAL_LAUNCH_STABILITY_MS = 4_000/)
+  assert.match(MAIN, /const EXTERNAL_LAUNCH_STABILITY_MS = 1_000/)
   assert.match(
     MAIN,
     /function spawnExternalLauncher\(executable, args, options = \{\}\)/,
@@ -1080,7 +1080,7 @@ function testOnlineRoutes() {
   )
   assert.match(
     handoff,
-    /startVisibleLauncher\(\s*launcherCandidates,\s*args,\s*repairRuntime,\s*launcherNames,\s*preferredPid,?\s*\)/,
+    /startHiddenProviderLauncher\(\s*launcherCandidates,\s*args,\s*repairRuntime,\s*launcherNames,\s*preferredPid,?\s*\)/,
     'the runtime handoff must pass the already-running Eon PID so Play adopts it',
   )
   assert.match(
@@ -1099,10 +1099,19 @@ function testOnlineRoutes() {
     'an external launcher must start hidden',
   )
   assert.match(spawnHelper, /void hideCompanionLauncher\(earlyPid\)/, 'the launcher window must be hidden on spawn')
-  assert.match(spawnHelper, /setInterval\(\(\) => void hideCompanionLauncher\(earlyPid\), 400\)/, 'the launcher must stay hidden during its startup wait')
+  assert.match(
+    spawnHelper,
+    /setInterval\(\(\) => void hideCompanionLauncher\(earlyPid\), 200\)/,
+    'the launcher must stay hidden during its startup wait',
+  )
   const automation = read('electron/companionAutomation.cjs')
   assert.match(automation, /ShowWindow\(\$top, 0\)/, 'the launcher window must be hidden with SW_HIDE')
   assert.match(automation, /-20000, -20000/, 'the launcher window must be moved off every monitor')
+  assert.match(
+    automation,
+    /GetWindowLong\(\$top, -20\)[\s\S]{0,300}?0x00000080/,
+    'an off-screen launcher must be marked as a tool window so it has no taskbar entry',
+  )
   assert.match(automation, /GetClassName/, 'the automation must target the Flutter view')
   assert.match(automation, /FLUTTERVIEW/, 'mouse messages must go to FLUTTERVIEW')
   assert.match(automation, /PostMessage\(\$view, 0x0201/, 'Play must be a hidden message click')
@@ -2466,8 +2475,8 @@ function testCompanionDownloadHandoff() {
   )
   assert.match(
     MAIN,
-    /visible: !prepared\.port,[\s\S]{0,120}?autoPlay: true/,
-    'the prepared Play handoff must automate Play and only reveal for sign-in',
+    /visible: false,[\s\S]{0,120}?autoPlay: true/,
+    'the prepared Play handoff must automate Play without revealing the launcher',
   )
   assert.match(
     MAIN,
@@ -3221,6 +3230,50 @@ function testDetectedBuildStaysWithLauncher() {
  * external season to a launcher path and lock the known launchers to the API
  * or persisted library each project actually ships.
  */
+function testEraHeadlessLibrarySeed() {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'vaulted-era-library-'))
+  const previousAppData = process.env.APPDATA
+  const game = path.join(temp, 'builds', 'ch1-s1', 'Fortnite')
+  const client = path.join(
+    game,
+    'FortniteGame',
+    'Binaries',
+    'Win64',
+    'FortniteClient-Win64-Shipping.exe',
+  )
+  const libraryFile = path.join(temp, 'Roaming', 'Era Launcher', 'library.json')
+  fs.mkdirSync(path.dirname(client), { recursive: true })
+  fs.writeFileSync(client, '')
+  process.env.APPDATA = path.join(temp, 'Roaming')
+  try {
+    const { ensureEraLibraryEntry } = require('../electron/companionPlay.cjs')
+    const first = ensureEraLibraryEntry(path.join(temp, 'builds', 'ch1-s1'))
+    assert.equal(first.ok, true, 'Era seeding must succeed for a complete build')
+    assert.equal(first.written, true, 'the first seed must add the build')
+    const library = JSON.parse(fs.readFileSync(libraryFile, 'utf8'))
+    assert.equal(library.builds.length, 1)
+    assert.equal(path.resolve(library.builds[0].directory), path.resolve(game))
+    assert.match(
+      library.builds[0].id,
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i,
+      'Era needs a stable build id',
+    )
+    const second = ensureEraLibraryEntry(path.join(temp, 'builds', 'ch1-s1'))
+    assert.equal(second.written, false, 'a second Play must not duplicate the build')
+    assert.equal(JSON.parse(fs.readFileSync(libraryFile, 'utf8')).builds.length, 1)
+
+    // An unreadable library is never overwritten just to force a launch.
+    fs.writeFileSync(libraryFile, '{broken')
+    const broken = ensureEraLibraryEntry(path.join(temp, 'builds', 'ch1-s1'))
+    assert.equal(broken.ok, false)
+    assert.equal(fs.readFileSync(libraryFile, 'utf8'), '{broken')
+  } finally {
+    if (previousAppData === undefined) delete process.env.APPDATA
+    else process.env.APPDATA = previousAppData
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+}
+
 function testCompanionPlayWiring() {
   const source = read('electron/companionPlay.cjs')
   for (const providerId of [
@@ -3238,6 +3291,21 @@ function testCompanionPlayWiring() {
     )
   }
   assert.match(source, /window\.era\.invoke\('game\.launch'/, 'Era must launch its own build id')
+  assert.match(
+    source,
+    /function ensureEraLibraryEntry/,
+    'Era must seed its library file directly instead of opening a folder dialog',
+  )
+  assert.match(
+    source,
+    /if \(!seeded\.ok\) return \{ status: 'needs-import'/,
+    'Era must not fall back to a visible folder picker',
+  )
+  assert.doesNotMatch(
+    source,
+    /invoke\('library\.addExisting'|pickFolderInNativeDialog/,
+    'Era Play must not open a native folder dialog over the game',
+  )
   assert.match(source, /window\.hydro\.gameLaunch/, 'Hydro must launch its season key')
   assert.match(source, /launch_neo_build/, 'Neo must launch the exact install path')
   assert.match(source, /library\.LaunchBuild/, 'Omen must use its library launch path')
@@ -3273,7 +3341,33 @@ function testCompanionPlayWiring() {
   assert.match(handoff, /beginCompanionAutoPlay\(/, 'Play must press the launcher Play automatically')
   assert.match(handoff, /watchCommunityGameStart\(/, 'Play must wait for the real client')
   assert.match(handoff, /hidden: true/, 'the companion must start hidden')
+  assert.match(
+    handoff,
+    /onSpawn: \(child\) => watchCommunityLauncherExit\(id, child, names\)/,
+    'a launcher that exits during or after the stability wait must still be reported',
+  )
+  assert.match(MAIN, /pageTimeoutMs: 3_000/, 'Play must not wait eight seconds for a launcher page')
   assert.match(MAIN, /port: started\.bridgePort/, 'the prepare session must keep its bridge port')
+  const autoPlayAt = MAIN.indexOf('function beginCompanionAutoPlay(')
+  const autoPlayBody = MAIN.slice(autoPlayAt, MAIN.indexOf('async function openProviderLauncherEntry(', autoPlayAt))
+  const importAt = autoPlayBody.indexOf("if (result?.status === 'needs-import')")
+  const importBody = autoPlayBody.slice(
+    importAt,
+    autoPlayBody.indexOf("if (result?.status === 'needs-sign-in')", importAt),
+  )
+  assert.ok(importAt > 0 && importBody.length > 0, 'the auto-Play loop must handle a missing build')
+  const signInProbeAt = importBody.indexOf('const needsSignIn = await signedOut()')
+  assert.ok(signInProbeAt > 0, 'a missing build must check for a first-run sign-in page')
+  assert.doesNotMatch(
+    importBody.slice(0, signInProbeAt),
+    /revealLauncher/,
+    'a missing library entry must not show the launcher before checking sign-in',
+  )
+  assert.match(
+    importBody.slice(signInProbeAt),
+    /if \(needsSignIn === true\)[\s\S]{0,300}?revealLauncher/,
+    'a first-run account page must be revealed',
+  )
   assert.match(
     read('src/App.tsx'),
     /result\.autoPlay === true/,
@@ -3330,6 +3424,7 @@ async function run() {
     testLauncherLibraryDetection()
     testCommunityJunctionRepairsItself()
     testDetectedBuildStaysWithLauncher()
+    testEraHeadlessLibrarySeed()
     testCompanionPlayWiring()
     testLauncherSignInReveal()
     await testSeasonRotationGuard()

@@ -258,7 +258,9 @@ async function hideCompanionLauncher(pid) {
  * Make a launcher window rendered but keep it off every monitor. WebView2 builds
  * no accessibility tree for a hidden window, but Eon's only launch API is its
  * Play button in that tree. Showing it off-screen lets UI Automation find and
- * invoke the button without the player seeing a flash of the launcher.
+ * invoke the button without the player seeing a flash of the launcher. The
+ * window is also marked tool-window so it cannot appear in the taskbar or
+ * Alt-Tab while it is parked outside the desktop.
  */
 async function showCompanionLauncherOffscreen(pid, options = {}) {
   if (process.platform !== 'win32') return false
@@ -271,8 +273,11 @@ $p = Get-Process -Id ${safePid} -ErrorAction SilentlyContinue
 if (-not $p) { 'NO_PROCESS'; exit 1 }
 $top = Find-VaultedTopWindow ${safePid}
 if ($top -eq [IntPtr]::Zero) { 'NO_WINDOW'; exit 2 }
+$ex = [VaultedHiddenWindow]::GetWindowLong($top, -20)
+$ex = ($ex -bor 0x00000080) -band (-bnot 0x00040000)
+[void][VaultedHiddenWindow]::SetWindowLong($top, -20, $ex)
 [void][VaultedHiddenWindow]::ShowWindow($top, 4)
-[void][VaultedHiddenWindow]::SetWindowPos($top, [IntPtr]::Zero, -20000, -20000, 1200, 800, 0x0010 -bor 0x0040)
+[void][VaultedHiddenWindow]::SetWindowPos($top, [IntPtr]::Zero, -20000, -20000, 1200, 800, 0x0010 -bor 0x0040 -bor 0x0020)
 'SHOWN_OFFSCREEN'
 `
   for (let attempt = 0; attempt < attempts; attempt += 1) {

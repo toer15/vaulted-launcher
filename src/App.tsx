@@ -2129,8 +2129,9 @@ export default function App() {
     const offAttention = subscribeCompanionPlayAttention((payload) => {
       const active = externalLauncherRef.current
       if (!active || active.providerId !== payload.providerId) return
-      // The launcher window is already on screen at its account page. Stop the
-      // card from claiming it is still starting and ask for the sign-in.
+      // An account gate is the only case where main puts the launcher on
+      // screen. Stop the card from claiming it is still starting and report
+      // either that sign-in or a hidden setup issue needs the player.
       setPhase('idle')
       setLaunchStage(null)
       setLaunchFailure({ id: active.buildId, message: payload.message })

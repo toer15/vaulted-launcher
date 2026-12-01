@@ -378,7 +378,7 @@ assert.match(
 )
 assert.match(
   mainSource,
-  /launcherSignInState\(prepared\.port\)[\s\S]{0,900}?signInRequired: true/,
+  /launcherSignInState\(prepared\.port,[\s\S]{0,80}?\)[\s\S]{0,900}?signInRequired: true/,
   'a prepared launcher on its sign-in page must be revealed, not hidden',
 )
 assert.match(
