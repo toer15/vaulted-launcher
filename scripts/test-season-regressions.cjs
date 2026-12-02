@@ -2447,7 +2447,7 @@ function testInstallSeasonRequiresExplicitClick() {
   )
   assert.match(
     app,
-    /handleInstallSeason[\s\S]{0,3200}openDiscordInvite/,
+    /handleInstallSeason[\s\S]{0,3200}openAndTrackDiscordInvite/,
     'a Discord-only season must open its community download path',
   )
   assert.match(
@@ -3352,6 +3352,114 @@ function testEveryLauncherCardShowsLivePlayerCount() {
     /\.\.\.\(await presenceFields\(\)\)/,
     'failed backends must still expose a labelled community presence count',
   )
+}
+
+async function testDiscordJoinHandoff() {
+  // Every "Join Discord" card goes through one shared hand-off. Discord never
+  // reports a join, so the button only claims what VAULTED can prove: grey
+  // "Joining Discord Server…" while the invite is on its way, green "Joined
+  // Server" once the OS accepts it, then a persistent way back for a player
+  // who lost the download or the window.
+  const join = loadBundledTsModule('src/lib/discordJoin.ts')
+  assert.equal(join.discordJoinKey('https://discord.gg/era'), 'discord:era')
+  assert.equal(
+    join.discordJoinKey('https://discord.com/invite/era/'),
+    'discord:era',
+    'the same invite code must share one button state across Discord hosts',
+  )
+  assert.equal(join.discordJoinKey('https://evil.example/era'), '')
+  assert.equal(join.discordJoinKey('javascript:alert(1)'), '')
+  assert.equal(join.getDiscordJoinPhase('https://discord.gg/era'), 'idle')
+
+  const invite = 'https://discord.gg/vaulted-join-test'
+  join.beginDiscordJoin(invite)
+  assert.equal(join.getDiscordJoinPhase(invite), 'joining')
+  join.completeDiscordJoin(invite, false)
+  assert.equal(
+    join.getDiscordJoinPhase(invite),
+    'idle',
+    'a refused invite must not look joined',
+  )
+
+  join.beginDiscordJoin(invite)
+  join.completeDiscordJoin(invite, true)
+  assert.equal(
+    join.getDiscordJoinPhase(invite),
+    'joining',
+    'the grey joining state must stay readable after the OS hand-off',
+  )
+  await new Promise((resolve) => setTimeout(resolve, 1_250))
+  assert.equal(
+    join.getDiscordJoinPhase(invite),
+    'joined',
+    'the accepted invite must confirm in green',
+  )
+
+  // A player who comes back while the invite is still being handed over must
+  // still see the green confirmation, not skip straight to the way back.
+  const quick = 'https://discord.gg/vaulted-quick-return'
+  join.beginDiscordJoin(quick)
+  join.completeDiscordJoin(quick, true)
+  await new Promise((resolve) => setTimeout(resolve, 700))
+  join.noteReturnToVaulted()
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  assert.equal(
+    join.getDiscordJoinPhase(quick),
+    'joined',
+    'a quick return must still show the green confirmation',
+  )
+
+  join.noteReturnToVaulted()
+  assert.equal(
+    join.getDiscordJoinPhase(invite),
+    'reopen',
+    'coming back must turn the green confirmation into the way back',
+  )
+
+  const button = read('src/components/DiscordJoinButton.tsx')
+  for (const label of ['Joining Discord Server…', 'Joined Server', 'Back to Discord Server']) {
+    assert.ok(button.includes(label), `the shared button is missing "${label}"`)
+  }
+  assert.match(button, /disabled=\{isDisabled\}/, 'the confirming button must not be clickable')
+  assert.match(button, /phase === 'joined'/, 'joined must have its own tone')
+  assert.match(button, /cursor-default border border-emerald-400\/40/, 'joined must be green and inert')
+
+  // Every surface that offers a community server reads the same phase.
+  for (const surface of [
+    'src/components/LauncherCard.tsx',
+    'src/components/HubCommunityView.tsx',
+    'src/components/HubHome.tsx',
+    'src/components/HubDownloadsView.tsx',
+  ]) {
+    assert.match(
+      read(surface),
+      /DiscordJoinButton|useDiscordJoin/,
+      `${surface} must use the shared join state`,
+    )
+  }
+  assert.match(
+    read('src/components/LauncherCard.tsx'),
+    /!discordPrimary && discordPhase !== 'idle'/,
+    'installer-backed cards must spell the join state out, not only show an icon',
+  )
+  assert.match(
+    read('src/components/LauncherCard.tsx'),
+    /DISCORD_JOIN_LABELS\[discordPhase\]/,
+    'the labeled status must use the same shared words as the primary button',
+  )
+
+  const app = read('src/App.tsx')
+  assert.match(
+    app,
+    /const handleHubDiscord = useCallback\([\s\S]{0,1200}?openAndTrackDiscordInvite/,
+    'hub Join Discord must go through the tracked hand-off',
+  )
+  assert.match(
+    app,
+    /const handleInstallSeason = useCallback\([\s\S]{0,9000}?openAndTrackDiscordInvite/,
+    'a Discord-only season must open and track its community download path',
+  )
+  assert.match(read('src/lib/launch.ts'), /export async function openAndTrackDiscordInvite/)
 }
 
 function testAllLaunchersAndOnlineLaunchersTabs() {
@@ -4942,6 +5050,7 @@ async function run() {
   await testDiscordOnlyNeverCountsOnline()
   testOnlineBadgeColors()
   testEveryLauncherCardShowsLivePlayerCount()
+  await testDiscordJoinHandoff()
   testAllLaunchersAndOnlineLaunchersTabs()
   testProviderLiveCountAdapter()
   await testDiscordPresenceRetry()

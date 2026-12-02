@@ -13,6 +13,7 @@ import {
 import { cx } from '../lib/cx'
 import { livePlayerTotal, type HubLauncher } from '../lib/launcherHub'
 import type { HubView } from '../lib/hubView'
+import { DiscordJoinButton } from './DiscordJoinButton'
 import { LivePlayerCount } from './LivePlayerCount'
 
 interface HubCommunityViewProps {
@@ -165,14 +166,13 @@ export function HubCommunityView({
                   liveStatusError={liveStatusError}
                 />
                 <div className="relative mt-2.5 flex gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => onDiscord(launcher)}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-[#5865F2]/20 px-2 py-1.5 text-[9px] font-bold text-[#d6daff] transition-colors hover:bg-[#5865F2]/30 hover:text-white"
-                  >
-                    <MessageCircle className="h-3 w-3" />
-                    Join Discord
-                  </button>
+                  <DiscordJoinButton
+                    variant="soft"
+                    inviteUrl={launcher.discordUrl}
+                    name={launcher.name}
+                    onJoin={() => onDiscord(launcher)}
+                    className="flex-1"
+                  />
                   <button
                     type="button"
                     onClick={() => (isRunning ? onClose(launcher) : onOpen(launcher))}

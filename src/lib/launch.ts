@@ -1,4 +1,5 @@
 import { artKeyFor } from './art'
+import { beginDiscordJoin, completeDiscordJoin } from './discordJoin'
 import type {
   AutoFixProgress,
   AutoFixRepairResult,
@@ -739,6 +740,26 @@ export async function openDiscordInvite(url: string): Promise<boolean> {
   }
   window.open(invite, '_blank', 'noopener,noreferrer')
   return true
+}
+
+/**
+ * Open a community invite and report the hand-off to every card that offers it.
+ * Discord owns the join itself, so this tracks the two states VAULTED can
+ * prove: the invite leaving for Discord, and the OS accepting it. A refusal
+ * clears the grey joining state instead of pretending the player joined.
+ */
+export async function openAndTrackDiscordInvite(url: string): Promise<boolean> {
+  const invite = String(url || '').trim()
+  if (!invite) return false
+  beginDiscordJoin(invite)
+  let opened = false
+  try {
+    opened = await openDiscordInvite(invite)
+  } catch {
+    opened = false
+  }
+  completeDiscordJoin(invite, opened)
+  return opened
 }
 
 export function hasNativeBridge(): boolean {

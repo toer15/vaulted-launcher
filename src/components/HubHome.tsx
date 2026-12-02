@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react'
 import heroArt from '../assets/hub/hero-rift.jpg'
+import { DiscordJoinButton } from './DiscordJoinButton'
 import { LauncherCard } from './LauncherCard'
 import { LivePlayerCount } from './LivePlayerCount'
 import { cx } from '../lib/cx'
@@ -357,15 +358,12 @@ export function HubHome({
                     )}
                     {closing ? 'Closing…' : isRunning ? 'Close Launcher' : 'Start Launcher'}
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onDiscord(launcher)}
-                    disabled={!launcher.discordUrl}
-                    className="grid h-7 w-8 place-items-center rounded-lg border border-[#5865F2]/30 bg-[#5865F2]/10 text-[#b8c0ff] disabled:opacity-30"
-                    aria-label={`Open ${launcher.name} Discord`}
-                  >
-                    <MessageCircle className="h-3 w-3" />
-                  </button>
+                  <DiscordJoinButton
+                    variant="icon"
+                    inviteUrl={launcher.discordUrl}
+                    name={launcher.name}
+                    onJoin={() => onDiscord(launcher)}
+                  />
                   <button
                     type="button"
                     onClick={() => onDelete(launcher)}

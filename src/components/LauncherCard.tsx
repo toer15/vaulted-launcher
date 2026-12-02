@@ -1,9 +1,11 @@
 import type { CSSProperties } from 'react'
-import { Download, ExternalLink, Loader2, MessageCircle, Play, ShieldCheck, Trash2, X } from 'lucide-react'
+import { Check, Download, ExternalLink, Loader2, MessageCircle, Play, ShieldCheck, Trash2, X } from 'lucide-react'
 import { seasonImageFor } from '../lib/art'
 import { cx } from '../lib/cx'
 import { formatEtaClock, formatSpeed, formatTransferProgress } from '../lib/downloadSize'
+import { DISCORD_JOIN_LABELS, useDiscordJoin } from '../lib/discordJoin'
 import type { HubLauncher } from '../lib/launcherHub'
+import { DiscordJoinButton } from './DiscordJoinButton'
 import { LivePlayerCount } from './LivePlayerCount'
 
 interface LauncherCardProps {
@@ -57,6 +59,12 @@ export function LauncherCard({
   const canDelete = canOpen || progress?.phase === 'error'
   const canInstall = Boolean(launcher.runtime?.downloadUrl || launcher.runtime?.versionUrl)
   const actionBusy = busy || downloading || closing || deleting
+  // The shared join phase: grey while the invite is on its way, green once
+  // Discord accepts it, then the persistent way back to the server.
+  const discordPhase = useDiscordJoin(launcher.discordUrl)
+  const discordPrimary = !running && !canOpen && !canInstall
+  const discordLocked =
+    discordPrimary && (discordPhase === 'joining' || discordPhase === 'joined')
 
   const primary = () => {
     if (running) onClose(launcher)
@@ -228,18 +236,30 @@ export function LauncherCard({
           <button
             type="button"
             onClick={primary}
-            disabled={actionBusy}
+            disabled={actionBusy || discordLocked}
             className={cx(
               'inline-flex min-w-0 flex-1 items-center justify-center gap-1 rounded-[9px] px-1 py-2 text-[8px] font-bold transition-all duration-300',
-              actionBusy
+              actionBusy || (discordPrimary && discordPhase === 'joining')
                 ? 'cursor-wait bg-white/[0.07] text-fog/70'
-                : running
-                  ? 'bg-gradient-to-r from-rose-600 to-red-500 text-white shadow-[0_8px_22px_-10px_rgba(244,63,94,0.9)] hover:brightness-110'
-                  : canOpen
-                    ? 'bg-gradient-to-r from-emerald-500 to-emerald-400 text-[#05100c] shadow-[0_8px_22px_-10px_rgba(52,211,153,0.9)] hover:brightness-110'
-                    : 'bg-gradient-to-r from-violet-600 via-violet-500 to-fuchsia-500 text-white shadow-[0_8px_24px_-10px_rgba(168,85,247,0.95)] hover:brightness-110',
+                : discordPrimary && discordPhase === 'joined'
+                  ? 'cursor-default border border-emerald-400/40 bg-emerald-400/10 text-emerald-200'
+                  : running
+                    ? 'bg-gradient-to-r from-rose-600 to-red-500 text-white shadow-[0_8px_22px_-10px_rgba(244,63,94,0.9)] hover:brightness-110'
+                    : canOpen
+                      ? 'bg-gradient-to-r from-emerald-500 to-emerald-400 text-[#05100c] shadow-[0_8px_22px_-10px_rgba(52,211,153,0.9)] hover:brightness-110'
+                      : discordPrimary && discordPhase === 'reopen'
+                        ? 'bg-[#5865F2] text-white shadow-[0_8px_22px_-10px_rgba(88,101,242,0.9)] hover:brightness-110'
+                        : 'bg-gradient-to-r from-violet-600 via-violet-500 to-fuchsia-500 text-white shadow-[0_8px_24px_-10px_rgba(168,85,247,0.95)] hover:brightness-110',
             )}
-            title={running ? `Close ${launcher.name}` : undefined}
+            title={
+              running
+                ? `Close ${launcher.name}`
+                : discordPrimary && discordPhase === 'joined'
+                  ? `Joined ${launcher.name} Discord — the way back is on this card`
+                  : discordPrimary && discordPhase === 'joining'
+                    ? `Joining ${launcher.name} Discord…`
+                    : undefined
+            }
           >
             {actionBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -249,6 +269,12 @@ export function LauncherCard({
               <Play className="h-3.5 w-3.5 fill-current" />
             ) : canInstall ? (
               <Download className="h-3.5 w-3.5" />
+            ) : discordPhase === 'joining' ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : discordPhase === 'joined' ? (
+              <Check className="h-3.5 w-3.5" strokeWidth={3} />
+            ) : discordPhase === 'reopen' ? (
+              <ExternalLink className="h-3.5 w-3.5" />
             ) : (
               <MessageCircle className="h-3.5 w-3.5" />
             )}
@@ -265,27 +291,45 @@ export function LauncherCard({
                     ? 'Start Launcher'
                     : canInstall
                       ? 'Download Launcher'
-                      : 'Join Discord'}
+                      : DISCORD_JOIN_LABELS[discordPhase]}
             </span>
           </button>
+          <DiscordJoinButton
+            variant="icon"
+            iconSize="md"
+            inviteUrl={launcher.discordUrl}
+            name={launcher.name}
+            onJoin={() => onDiscord(launcher)}
+          />
+        </div>
+        {/* A card with its own installer shows the Discord action as an icon.
+            Once it is used, spell the same state out in words below it. */}
+        {!discordPrimary && discordPhase !== 'idle' && (
           <button
             type="button"
             onClick={() => onDiscord(launcher)}
-            disabled={!launcher.discordUrl}
-            title={launcher.discordUrl ? `Join ${launcher.name} Discord` : 'No public Discord invite'}
-            aria-label={launcher.discordUrl ? `Join ${launcher.name} Discord` : 'No public Discord invite'}
+            disabled={discordPhase === 'joining' || discordPhase === 'joined'}
+            aria-busy={discordPhase === 'joining' || undefined}
+            title={`${launcher.name} Discord · ${DISCORD_JOIN_LABELS[discordPhase]}`}
             className={cx(
-              'inline-flex h-[31px] w-[30px] shrink-0 items-center justify-center rounded-[9px] border text-[10px] font-semibold transition-colors duration-200',
-              launcher.discordUrl
-                ? 'border-[#5865F2]/40 bg-[#5865F2]/15 text-[#cdd2ff] hover:border-[#8894ff]/70 hover:bg-[#5865F2]/25 hover:text-white'
-                : 'cursor-not-allowed border-white/[0.06] bg-white/[0.025] text-fog/30',
+              'mt-1.5 inline-flex w-full items-center justify-center gap-1 rounded-[8px] border px-1.5 py-1 text-[8px] font-bold transition-colors',
+              discordPhase === 'joined'
+                ? 'cursor-default border-emerald-400/35 bg-emerald-400/[0.08] text-emerald-300'
+                : discordPhase === 'joining'
+                  ? 'cursor-wait border-white/10 bg-white/[0.05] text-fog/65'
+                  : 'border-[#8894ff]/40 bg-[#5865F2]/20 text-[#dfe2ff] hover:bg-[#5865F2]/30 hover:text-white',
             )}
           >
-            <MessageCircle className="h-3 w-3" />
-            <span className="sr-only">Discord</span>
-            {!launcher.discordUrl && <ExternalLink className="h-2 w-2 opacity-40" />}
+            {discordPhase === 'joining' ? (
+              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+            ) : discordPhase === 'joined' ? (
+              <Check className="h-2.5 w-2.5" />
+            ) : (
+              <ExternalLink className="h-2.5 w-2.5" />
+            )}
+            {DISCORD_JOIN_LABELS[discordPhase]}
           </button>
-        </div>
+        )}
         {canDelete && (
           <button
             type="button"

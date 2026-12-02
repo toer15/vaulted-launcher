@@ -5,7 +5,6 @@ import {
   Download,
   HardDrive,
   Loader2,
-  MessageCircle,
   Play,
   RefreshCw,
   ShieldCheck,
@@ -16,6 +15,7 @@ import {
 import { formatEtaClock, formatSpeed, formatTransferProgress } from '../lib/downloadSize'
 import type { HubLauncher } from '../lib/launcherHub'
 import type { HubView } from '../lib/hubView'
+import { DiscordJoinButton } from './DiscordJoinButton'
 import { LivePlayerCount } from './LivePlayerCount'
 
 interface HubDownloadsViewProps {
@@ -261,14 +261,12 @@ export function HubDownloadsView({
                   {isRunning ? 'Close' : 'Start'}
                 </button>
                 {launcher.discordUrl && (
-                  <button
-                    type="button"
-                    onClick={() => onDiscord(launcher)}
-                    className="grid h-7 w-7 place-items-center rounded-lg bg-[#5865F2]/10 text-[#b8c0ff] transition-colors hover:bg-[#5865F2]/20"
-                    aria-label={`Open ${launcher.name} Discord`}
-                  >
-                    <MessageCircle className="h-3 w-3" />
-                  </button>
+                  <DiscordJoinButton
+                    variant="icon"
+                    inviteUrl={launcher.discordUrl}
+                    name={launcher.name}
+                    onJoin={() => onDiscord(launcher)}
+                  />
                 )}
                 <button
                   type="button"

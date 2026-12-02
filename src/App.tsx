@@ -67,6 +67,7 @@ import {
   installSeasonInLauncher,
   launchBuild,
   launchOnlineProvider,
+  openAndTrackDiscordInvite,
   openBuildFolder,
   pauseDownload,
   pickCommunityLauncherFile,
@@ -3936,8 +3937,10 @@ export default function App() {
       )
       if (!providerId || (!launcher.runtime?.downloadUrl && !launcher.runtime?.versionUrl)) {
         if (launcher.discordUrl) {
-          const opened = await window.arc?.openDiscordInvite?.(launcher.discordUrl)
-          if (opened?.opened) {
+          // Same tracked hand-off as the explicit Join Discord button: the card
+          // turns grey, then green, then keeps the way back to the server.
+          const opened = await openAndTrackDiscordInvite(launcher.discordUrl)
+          if (opened) {
             pushToast({
               tone: 'info',
               title: `${launcher.name} Discord opened`,
@@ -4250,24 +4253,25 @@ export default function App() {
         })
         return
       }
-      try {
-        const result = await window.arc?.openDiscordInvite?.(launcher.discordUrl)
-        if (!result?.opened) throw new Error('Discord did not open.')
-        pushToast({
-          tone: 'info',
-          title: `${launcher.name} Discord opened`,
-          description: launcher.importable
-            ? 'Verified community invite. Download and setup help are there.'
-            : 'Community invite. Download and setup help are there.',
-        })
-      } catch (error) {
+      // The shared join state paints the button grey while the invite is on its
+      // way, green once Discord accepts it, then keeps the way back on the card.
+      const opened = await openAndTrackDiscordInvite(launcher.discordUrl)
+      if (!opened) {
         pushToast({
           tone: 'error',
           title: 'Discord could not open',
           description:
-            error instanceof Error ? error.message : 'Open the community invite manually.',
+            'Windows did not hand the invite to Discord. Copy the invite from the project and paste it into Discord.',
         })
+        return
       }
+      pushToast({
+        tone: 'info',
+        title: `${launcher.name} Discord opened`,
+        description: launcher.importable
+          ? 'Verified community invite. Download and setup help are there — this card keeps the way back.'
+          : 'Community invite. Download and setup help are there — this card keeps the way back.',
+      })
     },
     [pushToast],
   )
@@ -4421,27 +4425,25 @@ export default function App() {
         build.discordGates?.find((entry) => entry.providerId === providerId) ??
         build.discordGates?.[0] ??
         null
-      if (gate?.inviteUrl && window.arc?.openDiscordInvite) {
-        void window.arc
-          .openDiscordInvite(gate.inviteUrl)
-          .then((result) => {
-            if (!result?.opened) throw new Error('Discord did not open.')
-            pushToast({
-              tone: 'info',
-              title: `${gate.label || 'Community Discord'} opened`,
-              description: `Download ${build.season.label} from that community, then use Add Build to link the folder.`,
-              ttlMs: 30_000,
-            })
-          })
-          .catch((error: unknown) => {
+      if (gate?.inviteUrl) {
+        void openAndTrackDiscordInvite(gate.inviteUrl).then((opened) => {
+          if (!opened) {
             pushToast({
               tone: 'error',
               title: 'Discord could not open',
               description: nativeMessage(
-                error instanceof Error ? error.message : 'Open the community Discord manually.',
+                'Windows did not hand the invite to Discord. Copy the invite from the project and paste it into Discord.',
               ),
             })
+            return
+          }
+          pushToast({
+            tone: 'info',
+            title: `${gate.label || 'Community Discord'} opened`,
+            description: `Download ${build.season.label} from that community, then use Add Build to link the folder.`,
+            ttlMs: 30_000,
           })
+        })
         return
       }
       // No launcher and no Discord source: the only real path is a build folder
