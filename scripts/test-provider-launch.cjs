@@ -136,7 +136,8 @@ function testLiveProviderMappings() {
   )
   assert.equal(
     seasonManifest['ch2-s1']?.onlineProviders?.some((provider) => provider.id === 'ambient'),
-    true,
+    false,
+    'the dead Ambient invite must not remain a route',
   )
   const official = providerCatalog().find((provider) => provider.id === 'retrac-official')
   assert.equal(official?.mode, 'external')
@@ -146,7 +147,7 @@ function testLiveProviderMappings() {
   assert.deepEqual(official?.supportedSeasons, ['ch2-s4'])
   assert.equal(official?.discordGate?.statusOnly, true)
   assert.equal(official?.discordGate?.inviteUrl, 'https://discord.gg/retrac')
-  for (const id of ['slurp', 'ambient', 'reef', 'legacy-mp', 'horizon', 'sunset', 'blue-og', 'glow', 'rewind-official', 'origins-official', 'omen-official', 'vynx-official', 'chapter-og', 'evo', 'venom', 'era-season-1']) {
+  for (const id of ['slurp', 'reef', 'legacy-mp', 'horizon', 'sunset', 'rewind-official', 'omen-official', 'vynx-official', 'chapter-og', 'evo', 'venom', 'era-season-1']) {
     const provider = providerCatalog().find((entry) => entry.id === id)
     assert.equal(provider?.mode, 'external', `${id} must stay an external community route`)
     assert.equal(provider?.auth, 'none', `${id} must not fake a VAULTED account login`)
@@ -185,6 +186,11 @@ function testLiveProviderMappings() {
   assert.deepEqual(official?.runtime, {
     required: true,
     label: 'Retrac Launcher',
+    kind: 'msi',
+    version: undefined,
+    downloadUrl: undefined,
+    versionUrl: 'https://launcher-service-prod.retr.ac/version/0.0.0',
+    installerName: 'Retrac-{version}-x64.msi',
   })
   // v1.x-v3.x predate the Curl signatures Tellurium waits for. They must
   // select Cobalt while every modern build keeps Tellurium.

@@ -179,7 +179,7 @@ export function DiscordGateModal({
                   <span className="grid h-5 w-5 place-items-center rounded-full border border-white/10 bg-white/[0.04] text-[9px] font-bold text-mist">
                     2
                   </span>
-                  Select that .exe below — VAULTED scans it, then Start runs it hidden.
+                  Select that .exe below — VAULTED scans it, then Play Season runs it hidden.
                 </li>
               </>
             ) : (

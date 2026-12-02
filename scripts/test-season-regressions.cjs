@@ -412,60 +412,54 @@ function testWorkingSeasons() {
   )
   const eraOfficial = providerCatalog().find((entry) => entry.id === 'era-official')
   assert.ok(eraOfficial?.runtime, 'Era must ship its launcher runtime')
-  assert.deepEqual(eraOfficial.supportedSeasons, [
-    'ch1-s1',
-    'ch1-s2',
-    'ch1-s3',
-    'ch1-s4',
-    'ch1-s5',
-    'ch1-s6',
-    'ch1-s7',
-    'ch1-s8',
-    'ch1-s9',
-  ])
+  assert.deepEqual(
+    eraOfficial.supportedSeasons,
+    ['ch1-s6'],
+    'Era may only claim the season its live API currently hosts',
+  )
   assert.equal(eraOfficial.mode, 'external')
   // Era hosts one Chapter 1 season at a time and reports it, so it follows that
   // season instead of pinning ch1-s6 forever.
   assert.equal(eraOfficial.liveSeason?.path, 'data.season.number')
   assert.equal(eraOfficial.liveSeason?.seasonPrefix, 'ch1-s')
   assert.equal(eraOfficial.liveSeason?.equals, undefined, 'Era must follow, not pin a season')
-  for (const number of [2, 3, 4, 5, 6, 7]) {
+  for (const value of Object.values(builds.seasons)) {
+    if (value.id === 'ch1-s6') continue
     assert.equal(
-      routeIds(season(`ch1-s${number}`)).includes('era-official'),
-      true,
-      `ch1-s${number} must carry Era behind its playable route`,
+      routeIds(value).includes('era-official'),
+      false,
+      `${value.id} must not advertise Era when its live service only runs Season 6`,
     )
   }
-  // Era's verified catalog covers Seasons 1, 8 and 9 even when its live season
-  // is currently Chapter 1 Season 6. Season 1 leads through Era's verified
-  // Discord community route, which installs the exact 1.10 build and hands it
-  // to Era's launcher; Era stays behind it as the rotating official fallback.
-  // Seasons 8 and 9 keep the mapping for the season Era is actually live on.
-  const ch1s1Routes = [...new Set(routeIds(season('ch1-s1')))]
-  assert.deepEqual(
-    ch1s1Routes,
-    ['era-season-1', 'era-official'],
-    'ch1-s1 must lead with Era\'s Discord route and keep Era behind it',
+  // Era has rotated past Chapter 1 Season 1. Its launcher only exposes the
+  // current 6.21 build, so the 1.10 card must stay honestly offline instead of
+  // offering a dead Era Play/login route.
+  const ch1s1 = season('ch1-s1')
+  assert.deepEqual([...new Set(routeIds(ch1s1))], [], 'ch1-s1 must not advertise a dead online route')
+  assert.equal(ch1s1.onlineProvider, undefined, 'ch1-s1 must not map to a provider that rejects 1.10')
+  assert.equal(ch1s1.servers, undefined, 'ch1-s1 must not offer local Reboot/Carbon fallbacks')
+  assert.equal(ch1s1.archiveInstallable, true, 'ch1-s1 must keep its archive installable')
+  assert.match(
+    ch1s1.onlineUnavailableMessage || '',
+    /Project Era has moved to Season 6/,
+    'ch1-s1 must explain the real provider rotation instead of the generic placeholder',
   )
-  assert.equal(
-    season('ch1-s1').onlineProvider?.id,
-    'era-season-1',
-    'ch1-s1 must use Era\'s verified community route',
-  )
+  // Era's live rotation is Season 6. Seasons 8 and 9 no longer have a live
+  // build host, so they get the same offline archive treatment as Season 1.
   for (const number of [8, 9]) {
-    assert.equal(
-      season(`ch1-s${number}`).onlineProvider?.id,
-      'era-official',
-      `ch1-s${number} must use Era's verified launcher`,
-    )
-    assert.equal(
-      season(`ch1-s${number}`).onlineProviders?.[0]?.id,
-      'era-official',
-      `ch1-s${number} must list Era first`,
+    const value = season(`ch1-s${number}`)
+    assert.deepEqual(routeIds(value), [], `ch1-s${number} must not advertise a dead Era route`)
+    assert.equal(value.onlineProvider, undefined, `ch1-s${number} must stay offline`)
+    assert.equal(value.archiveInstallable, true, `ch1-s${number} must keep its archive`)
+    assert.equal(value.servers, undefined, `ch1-s${number} must not expose local routes`)
+    assert.match(
+      value.onlineUnavailableMessage || '',
+      /Project Era currently hosts Chapter 1 Season 6/,
+      `ch1-s${number} must explain the rotation`,
     )
   }
-  // A dedicated community's route must stay the primary one; Era is attached
-  // behind it so following a rotation never demotes SunSet or ARC.
+  // A dedicated community's route must stay the primary one. Era is not an
+  // alternate here: its live service currently only carries Season 6.
   for (const [seasonId, primaryId] of Object.entries({
     // Project Hestia hosts 1.11 from its own launcher, so it leads Season 2;
     // SunSet stays attached as the community route behind it.
@@ -569,7 +563,6 @@ function testWorkingSeasons() {
     eon: 'ch2-s7',
     hydro: 'ch2-s5',
     interloop: 'ch2-s2',
-    crystal: 'ch2-s5',
   })) {
     const provider = providerCatalog().find((entry) => entry.id === id)
     assert.ok(provider?.discordGate, `${id} lost its Discord gate`)
@@ -608,21 +601,32 @@ function testWorkingSeasons() {
   assert.equal(rewind.runtime, undefined, 'Rewind ships no installer VAULTED runs')
   assert.equal(rewind.directLaunch, true, 'Rewind unlocks through the community launcher import')
 
-  // Project Origins hosts Chapter 3 Season 1 (19.01). It joins the verified
-  // BlueOG route as a second, equally Discord-gated community.
+  // Origins' pinned invite is expired and BlueOG has no verified public
+  // launcher. Chapter 3 Season 1 therefore has no live host and uses the same
+  // archive-only treatment as Season 1.
   const ch3s1 = season('ch3-s1')
-  assert.equal(ch3s1.onlineProvider?.id, 'blue-og', 'BlueOG must stay the primary Ch3 S1 route')
-  const ch3s1Routes = [...new Set(routeIds(ch3s1))]
-  assert.ok(ch3s1Routes.includes('origins-official'), 'ch3-s1 must list Origins')
-  const origins = providerCatalog().find((entry) => entry.id === 'origins-official')
-  assert.equal(origins?.discordGate?.guildId, '1500960775743733942', 'Origins guild must stay pinned')
-  assert.equal(origins?.runtime, undefined, 'Origins ships no installer VAULTED runs')
+  assert.deepEqual(routeIds(ch3s1), [], 'ch3-s1 must not advertise a dead Discord route')
+  assert.equal(ch3s1.onlineProvider, undefined, 'ch3-s1 must stay offline')
+  assert.equal(ch3s1.archiveInstallable, true, 'ch3-s1 must keep its archive installable')
+  assert.equal(ch3s1.servers, undefined, 'ch3-s1 must not expose local server routes')
+  assert.match(ch3s1.onlineUnavailableMessage || '', /Origins.*invite has expired/i)
+  assert.equal(
+    providerCatalog().find((entry) => entry.id === 'origins-official'),
+    undefined,
+    'the dead Origins project must not remain in the live catalog',
+  )
 
-  // Project Venom runs Chapter 4 Season 4 on 26.30, the exact build the card
-  // installs, alongside Glow.
+  // Project Venom is the verified current 26.30 host. The previous Glow pin
+  // resolved to a 21-member French art server, not the Project Glow community.
   const ch4s4 = season('ch4-s4')
   assert.equal(ch4s4.version, '26.30')
-  assert.equal(ch4s4.onlineProvider?.id, 'glow', 'Glow must stay the primary Ch4 S4 route')
+  assert.equal(ch4s4.onlineProvider?.id, 'venom', 'Venom must be the primary Ch4 S4 route')
+  assert.deepEqual([...new Set(routeIds(ch4s4))], ['venom'], 'Glow must not remain an alternate')
+  assert.equal(
+    providerCatalog().find((entry) => entry.id === 'glow'),
+    undefined,
+    'the unrelated Glow | FR invite must not stay in the catalog',
+  )
   const venom = providerCatalog().find((entry) => entry.id === 'venom')
   assert.ok(venom, 'Project Venom is missing from the provider catalog')
   assert.equal(venom.communityVerified, true, 'Venom hosts the 26.30 build')
@@ -654,41 +658,76 @@ function testWorkingSeasons() {
   assert.equal(ch1s3.runtimeProfile, 'legacy', 'a v3.x client needs the Cobalt redirect')
   assert.deepEqual(
     [...new Set(routeIds(ch1s3))],
-    ['omen-official', 'era-official'],
-    'ch1-s3 must keep Omen first and Era behind it',
+    ['omen-official'],
+    'ch1-s3 must route through Omen without a stale Era alternate',
   )
   const omen = providerCatalog().find((entry) => entry.id === 'omen-official')
   assert.equal(omen?.discordGate?.guildId, '1510765844404109332', 'Omen guild must stay pinned')
   assert.equal(omen?.discordGate?.inviteUrl, 'https://discord.gg/omenmp')
+  assert.deepEqual(
+    omen?.launcher?.executableNames,
+    ['OmenLauncher.exe'],
+    'Omen must name the launcher it expects, not accept oAC.exe',
+  )
+  assert.ok(
+    omen?.launcher?.installedExecutables?.includes('%PROGRAMFILES%/Omen/OmenLauncher.exe'),
+    'an installed Omen must be detected without a prior VAULTED import',
+  )
   assert.equal(
     omen?.communityVerified,
     true,
     'Omen runs 3.6 (CL-4019403) and ch1-s3 now installs it, so the community is verified',
   )
   assert.equal(omen?.directLaunch, true, 'Omen keeps its community launcher route')
+  assert.equal(omen?.launcherDeclared, true, 'Omen has an explicit launcher descriptor')
   assert.equal(omen?.runtime, undefined, 'Omen ships no installer VAULTED runs')
+  const arc = providerCatalog().find((entry) => entry.id === 'arc')
+  assert.equal(arc?.runtime, undefined)
+  assert.equal(
+    arc?.launcherDeclared,
+    false,
+    'an archive/direct-launch community must not be forced into Install Launcher',
+  )
   // The served copy of the manifest must not disagree with the bundled one.
-  const servedCh1s3 = JSON.parse(read('server/assets/builds.json')).seasons['ch1-s3']
+  const servedSeasons = JSON.parse(read('server/assets/builds.json')).seasons
+  const servedCh1s3 = servedSeasons['ch1-s3']
   assert.equal(servedCh1s3.version, ch1s3.version, 'server/assets must serve the same build')
   assert.equal(servedCh1s3.downloadUrl, ch1s3.downloadUrl)
   assert.equal(servedCh1s3.sizeBytes, ch1s3.sizeBytes)
+  const servedCh1s1 = servedSeasons['ch1-s1']
+  const bundledCh1s1 = season('ch1-s1')
+  assert.equal(servedCh1s1.version, bundledCh1s1.version, 'server/assets must serve the same S1 build')
+  assert.equal(servedCh1s1.downloadUrl, bundledCh1s1.downloadUrl)
+  assert.equal(servedCh1s1.sizeBytes, bundledCh1s1.sizeBytes)
+  assert.equal(servedCh1s1.servers, undefined, 'server/assets must not serve local S1 fallbacks')
+  assert.equal(servedCh1s1.onlineProvider, undefined, 'server/assets must not serve an S1 provider')
+  assert.equal(servedCh1s1.archiveInstallable, true, 'server/assets must keep the S1 archive')
+  assert.equal(
+    servedCh1s1.onlineUnavailableMessage,
+    bundledCh1s1.onlineUnavailableMessage,
+    'server/assets must serve the same S1 offline explanation',
+  )
 
   // ARC (Season 4: v4.5), SunSet (Season 5: 5.10) and VYNX (Season 11: 11.31)
   // now install the exact archive each live community runs. Their invites are
   // pinned and verified, so each card downloads and launches without the old
   // build-mismatch lock.
-  for (const [seasonId, providerId, guildId, invite, version, archiveToken] of [
-    ['ch1-s4', 'arc', '1538872114537562163', 'https://discord.gg/arcogfn', '4.5', '4.5-CL-4159770'],
-    ['ch1-s5', 'sunset', '1202689889468944444', 'https://discord.gg/HRrjapjcCR', '5.10', '5.10-CL-4240749'],
-    ['ch2-s1', 'vynx-official', '1366960510699831306', 'https://discord.gg/vynxzy', '11.31', '11.31-CL-10800459'],
+  for (const [seasonId, providerId, guildId, invite, version, archiveToken, primaryId] of [
+    ['ch1-s4', 'arc', '1538872114537562163', 'https://discord.gg/arcogfn', '4.5', '4.5-CL-4159770', 'arc'],
+    ['ch1-s5', 'sunset', '1202689889468944444', 'https://discord.gg/HRrjapjcCR', '5.10', '5.10-CL-4240749', 'sunset'],
+    ['ch2-s1', 'vynx-official', '1366960510699831306', 'https://discord.gg/vynxzy', '11.31', '11.31-CL-10800459', 'eclipse-official'],
   ]) {
     const value = season(seasonId)
     assert.equal(value.version, version, `${seasonId} must install the live build`)
     assert.equal(value.buildVersion, version)
     assert.ok(value.downloadUrl.includes(archiveToken), `${seasonId} archive must match its build`)
     assert.ok(value.sizeBytes > 0, `${seasonId} needs the archive size`)
-    assert.equal(value.onlineProvider?.id, providerId, `${seasonId} still names ${providerId}`)
-    assert.equal(value.onlineProviders?.[0]?.id, providerId)
+    assert.equal(value.onlineProvider?.id, primaryId, `${seasonId} must lead with ${primaryId}`)
+    assert.equal(value.onlineProviders?.[0]?.id, primaryId)
+    assert.ok(
+      (value.onlineProviders || []).some((entry) => entry.id === providerId),
+      `${seasonId} must keep ${providerId} as an alternate`,
+    )
     const provider = providerCatalog().find((entry) => entry.id === providerId)
     assert.equal(provider?.discordGate?.guildId, guildId, `${providerId} guild must stay pinned`)
     assert.equal(provider?.discordGate?.inviteUrl, invite, `${providerId} invite must stay pinned`)
@@ -697,16 +736,17 @@ function testWorkingSeasons() {
     assert.equal(provider?.runtime, undefined, `${providerId} ships no installer VAULTED runs`)
   }
 
-  // Rewind runs Chapter 5 Season 1 (28.30) as well as 24.20: its invite states
-  // Chapter 5 Season 1 and a 2026 Rewind tutorial walks through that build.
+  // Rewind's own site now runs Chapter 4 Season 2 only. Its old Chapter 5
+  // Season 1 claim was stale, so 28.30 becomes an offline archive card instead
+  // of opening a server that no longer exists.
   const ch5s1 = season('ch5-s1')
   assert.equal(ch5s1.version, '28.30')
-  assert.equal(ch5s1.onlineProvider?.id, 'rewind-official', 'ch5-s1 must route through Rewind')
-  assert.deepEqual([...new Set(routeIds(ch5s1))], ['rewind-official'])
-  assert.ok(
-    rewind.supportedSeasons.includes('ch5-s1') && rewind.supportedSeasons.includes('ch4-s2'),
-    'Rewind must cover both 24.20 and 28.30',
-  )
+  assert.deepEqual(routeIds(ch5s1), [], 'ch5-s1 must not route to a retired Rewind season')
+  assert.equal(ch5s1.onlineProvider, undefined)
+  assert.equal(ch5s1.archiveInstallable, true, 'ch5-s1 must keep its archive')
+  assert.equal(ch5s1.servers, undefined, 'ch5-s1 must not expose local routes')
+  assert.match(ch5s1.onlineUnavailableMessage || '', /Rewind now hosts Chapter 4 Season 2/)
+  assert.deepEqual(rewind.supportedSeasons, ['ch4-s2'], 'Rewind must only claim its live season')
 
   // Chapter 1 Season X runs on Project Neo's verified launcher. The launcher
   // installs to %LOCALAPPDATA%\NeoLauncher\current\NeoLauncher.exe (confirmed on
@@ -751,6 +791,42 @@ function testWorkingSeasons() {
   assert.match(providerRuntime(providerProfile('reboot'), { legacy: true }).dll, /Cobalt\.dll$/)
 }
 
+function testEclipseAddsChapter2Season1Route() {
+  // Project Eclipse is a live Chapter 2 Season 1 service (11.31). Its official
+  // launcher release, status page and Discord were verified before wiring it;
+  // VYNX and the verified Discord communities stay as alternates.
+  const value = season('ch2-s1')
+  assert.equal(value.version, '11.31')
+  assert.equal(value.onlineProvider?.id, 'eclipse-official')
+  assert.deepEqual(
+    [...new Set(routeIds(value))],
+    ['eclipse-official', 'vynx-official', 'reef', 'legacy-mp'],
+    'ch2-s1 must keep Eclipse first and its verified alternates behind it',
+  )
+  const eclipse = providerCatalog().find((entry) => entry.id === 'eclipse-official')
+  assert.ok(eclipse, 'Project Eclipse must be in the provider catalog')
+  assert.equal(eclipse.mode, 'external')
+  assert.equal(eclipse.launchKind, 'official')
+  assert.equal(eclipse.communityVerified, true)
+  assert.equal(eclipse.discordGate?.guildId, '1308064289613021245')
+  assert.equal(eclipse.discordGate?.inviteUrl, 'https://discord.gg/6K6ErfMBaH')
+  assert.deepEqual(eclipse.supportedSeasons, ['ch2-s1'])
+  const runtime = providerRuntimeMetadata('eclipse-official')
+  assert.ok(runtime, 'Eclipse must ship its official launcher runtime')
+  assert.equal(runtime.processName, 'Project Eclipse.exe')
+  assert.equal(runtime.installerName, 'ProjectEclipse-Setup.exe')
+  assert.deepEqual(runtime.silentArgs, ['/S'])
+  assert.match(
+    runtime.downloadUrl,
+    /^https:\/\/github\.com\/EclipseFN-dev\/launcher\/releases\/latest\/download\/ProjectEclipse-Setup\.exe$/,
+  )
+  assert.ok(runtime.downloadHosts.includes('github.com'))
+  assert.ok(
+    runtime.installedExecutables.includes('%LOCALAPPDATA%/Programs/Project Eclipse/Project Eclipse.exe'),
+    'the Electron-builder per-user install path must be detected',
+  )
+}
+
 function testResearchedLaunchersStayUnwired() {
   // 2026-11-23 research sweep. The community index (awesome-ogfn) lists six
   // hosted OG Fortnite projects: Stellar, Retrac, EZFN, Era, Eon and Neo.
@@ -787,7 +863,7 @@ function testResearchedLaunchersStayUnwired() {
 
   // Prototypes that only ship a Discord invite, a dead host, or an installer we
   // could not verify stay locked instead of gaining a launcher by accident.
-  for (const id of ['ch1-s1', 'ch1-s3', 'ch1-s4', 'ch1-s7', 'ch1-s8', 'ch1-s9', 'ch3-s1', 'ch4-s4', 'ch2-s1']) {
+  for (const id of ['ch1-s1', 'ch1-s3', 'ch1-s4', 'ch1-s7', 'ch3-s1', 'ch4-s4']) {
     for (const routeId of routeIds(season(id))) {
       // Era is the one verified, scanned, season-gated launcher allowed to sit
       // behind a locked Chapter 1 card: it only unlocks the season its API says
@@ -796,6 +872,18 @@ function testResearchedLaunchersStayUnwired() {
       const entry = providerCatalog().find((provider) => provider.id === routeId)
       assert.ok(!entry?.runtime, `${id} must not gain an unverified installer through ${routeId}`)
     }
+  }
+  // Eclipse is the newly verified Chapter 2 Season 1 launcher. It is allowed a
+  // runtime because its official installer, release feed and 11.31 build were
+  // all checked; the other Season 1 communities stay launcherless alternates.
+  const eclipse = providerCatalog().find((provider) => provider.id === 'eclipse-official')
+  assert.ok(eclipse?.runtime, 'Project Eclipse must keep its verified launcher runtime')
+  for (const value of Object.values(builds.seasons)) {
+    assert.equal(
+      routeIds(value).includes('echo') || routeIds(value).includes('legacy-official'),
+      false,
+      `${value.id} must not revive a banned provider`,
+    )
   }
 
   // Only the four verified online seasons ship a companion launcher. A new
@@ -808,22 +896,16 @@ function testResearchedLaunchersStayUnwired() {
   assert.deepEqual(
     [...runtimeSeasons].sort(),
     [
-      'ch1-s1',
       'ch1-s10',
       'ch1-s2',
-      'ch1-s3',
-      'ch1-s4',
-      'ch1-s5',
       'ch1-s6',
-      'ch1-s7',
-      'ch1-s8',
-      'ch1-s9',
+      'ch2-s1',
       'ch2-s2',
       'ch2-s4',
       'ch2-s5',
       'ch2-s7',
     ],
-    'only verified online seasons may ship a companion launcher',
+    'runtime metadata may only claim seasons that a live provider actually hosts',
   )
 }
 
@@ -845,8 +927,8 @@ function testLawinServerBan() {
   assert.match(echoCatalog?.bannedReason || '', /WinRAR SFX|malicious|SYSTEM scheduled task/i)
   assert.deepEqual(
     [...new Set(routeIds(season('ch1-s3')))],
-    ['omen-official', 'era-official'],
-    'ch1-s3 routes through Omen and keeps Era behind it',
+    ['omen-official'],
+    'ch1-s3 routes through Omen without a stale Era alternate',
   )
   const sunset = providerCatalog().find((entry) => entry.id === 'sunset')
   assert.ok(sunset, 'the SunSet replacement is missing from the provider catalog')
@@ -1323,17 +1405,12 @@ function testDiscordOnlyDirectLaunch() {
   const catalog = providerCatalog()
   const directIds = [
     'arc',
-    'crystal',
     'slurp',
-    'ambient',
     'reef',
     'legacy-mp',
     'horizon',
     'sunset',
-    'blue-og',
-    'glow',
     'rewind-official',
-    'origins-official',
     'omen-official',
     'vynx-official',
     'chapter-og',
@@ -1391,16 +1468,17 @@ function testDiscordOnlyDirectLaunch() {
   // path: the injector plus the redirect DLL selected for ARC's 4.5 build and
   // the live public server as its join target.
   assert.equal(season('ch1-s4').onlineProvider.id, 'arc')
-  assert.ok(
+  assert.equal(
     routeIds(season('ch1-s4')).includes('era-official'),
-    'Era must stay attached to ch1-s4 as the season-gated launcher route',
+    false,
+    'Era may only be attached to the one season its live service hosts',
   )
   assert.match(MAIN, /ipcMain\.handle\('arc:launch-build'/, 'the direct launch IPC is missing')
   assert.match(MAIN, /legacy \? legacyRedirectDllPath\(\) : path\.join\(runtimeRoot\(\), 'Tellurium\.dll'\)/)
   assert.match(APP, /await launchBuild\(/, 'the direct launch is not reachable from Play')
   assert.match(
     read('src/components/ActiveBuildCard.tsx'),
-    /Ready — Start joins a live \$\{season\.label\} server\./,
+    /Ready — Play Season joins a live \$\{season\.label\} server\./,
     'the card still promises a launcher for these seasons',
   )
 }
@@ -1524,6 +1602,70 @@ function testCardStates() {
   const card = read('src/components/ActiveBuildCard.tsx')
   assert.match(card, /onlineIsUnavailable/)
 
+  // The setup is an explicit three-stage gate: install the launcher, install
+  // the season, then play. The launcher step must replace Download/Play when
+  // the executable is missing, including for an already-installed build.
+  assert.match(card, /launcherSetup && !launcherSetup\.installed/, 'the launcher step must have its own action')
+  assert.match(
+    card,
+    /`Install \$\{launcherSetup\.label\}`/,
+    'the launcher action must name the launcher',
+  )
+  assert.equal(
+    (card.match(/launcherSetup\??\.onInstall\(\)/g) || []).length,
+    1,
+    'only the primary action may open the launcher installer',
+  )
+  assert.match(card, /1 · Launcher/, 'the card must show step 1 as the launcher')
+  assert.match(card, /2 · Season/, 'the card must show step 2 as the season')
+  assert.match(card, /3 · Play/, 'the card must show step 3 as play')
+  assert.match(
+    card,
+    /!archived &&[\s\S]{0,160}launcherGateActive[\s\S]{0,120}launcherChecking[\s\S]{0,120}\(state === 'ready' \|\| state === 'error'\)/,
+    'a ready build with a missing launcher must keep the setup gate visible',
+  )
+  assert.match(
+    card,
+    /const launcherGateActive =\r?\n\s*launcherRequired &&\r?\n\s*!launcherReady &&\r?\n\s*!launcherChecking &&\r?\n\s*\(state === 'missing' \|\| state === 'ready' \|\| state === 'error'\)/,
+    'the launcher gate must never replace Stop or an in-flight download',
+  )
+  assert.match(
+    card,
+    /launcherReady && isInstalled \? 'text-emerald-300' : 'text-fog'/,
+    'step 2 cannot complete before the launcher does',
+  )
+  assert.match(
+    card,
+    /Checking launcher…/,
+    'the setup action must show a checking state before detection answers',
+  )
+  assert.match(card, /label: 'Play Season'/, 'the final stage must be named Play Season')
+  assert.match(
+    card,
+    /if \(!launcherBusy && !launcherChecking\) launcherSetup\.onInstall\(\)/,
+    'the setup rail must own the single launcher-install action',
+  )
+  assert.match(
+    read('src/App.tsx'),
+    /launcherSetup=\{activeLauncherSetup\}/,
+    'the season card must receive the resolved launcher step',
+  )
+  assert.match(
+    read('src/App.tsx'),
+    /const handleInstallLauncher = useCallback/,
+    'the launcher step must be wired to a real install handler',
+  )
+  assert.match(
+    read('src/App.tsx'),
+    /if \(activeLauncherSetup && !activeLauncherSetup\.installed\)[\s\S]{0,120}activeLauncherSetup\.onInstall\(\)/,
+    'Play must not run before the launcher exists',
+  )
+  assert.match(
+    read('electron/main.cjs'),
+    /function providerLauncherAlias\(id\)/,
+    'pinned season routes must resolve their project launcher',
+  )
+
   // A verified Discord community hosts its season on its own launcher, so the
   // card may never fall back to the "working hard to get this season online"
   // copy for it and its dropdown keeps a green ONLINE · DISCORD pill.
@@ -1592,15 +1734,14 @@ function testCardStates() {
 }
 
 function testHestiaAddsChapter1Season2Route() {
-  // Project Hestia hosts Chapter 1 Season 2 (1.11) from its own launcher, with
-  // Era attached as the rotation fallback. SunSet now advertises only the 5.10
-  // Season 5 build, so it must not unlock this 1.11 card.
+  // Project Hestia hosts Chapter 1 Season 2 (1.11) from its own launcher.
+  // SunSet advertises only the 5.10 build, so it must not unlock this card.
   const builds = JSON.parse(read('src/assets/builds.json'))
   const season = builds.seasons['ch1-s2']
   assert.equal(season.version, '1.11')
   const ids = (season.onlineProviders || []).map((provider) => provider.id)
   assert.ok(ids.includes('hestia-official'), 'ch1-s2 must offer Project Hestia')
-  assert.ok(ids.includes('era-official'), 'ch1-s2 must keep Era as the fallback')
+  assert.equal(ids.includes('era-official'), false, 'Era only hosts Season 6 now')
   assert.equal(ids.includes('sunset'), false, 'SunSet no longer hosts the 1.11 build')
   assert.equal(
     season.onlineProvider.id,
@@ -1642,15 +1783,15 @@ function testVexAddsChapter1Season7Route() {
   // Project VEX is FortForge's Chapter 1 Season 7 project. Its vanity invite
   // resolves to the live Vex guild, whose public description names Season 7.
   // It ships no installer of its own, so VAULTED adopts its launcher from
-  // Downloads and keeps Era behind it as the rotating official fallback.
+  // Downloads. Era is not an alternate because it only hosts Season 6 now.
   const builds = JSON.parse(read('src/assets/builds.json'))
   const season = builds.seasons['ch1-s7']
   assert.equal(season.version, '7.40')
   assert.match(season.downloadUrl, /7\.40-CL-5046157/)
   assert.deepEqual(
     (season.onlineProviders || []).map((provider) => provider.id),
-    ['vex-official', 'era-official'],
-    'ch1-s7 must lead with VEX and keep Era behind it',
+    ['vex-official'],
+    'ch1-s7 must lead with VEX without a stale Era alternate',
   )
   assert.equal(season.onlineProvider?.id, 'vex-official')
 
@@ -1676,47 +1817,104 @@ function testVexAddsChapter1Season7Route() {
   assert.equal(providerRuntimeMetadata('vex-official'), null)
 }
 
-function testEraAddsChapter1Season1Route() {
-  // Project Era is the only Chapter 1 launcher that supports the 1.10 build.
-  // Its permanent erafn guild was read back from Discord's API on 2026-11-27
-  // (802558747695120414, 384k members), so Season 1 can read ONLINE · DISCORD
-  // and unlock Era's own launcher import. No archive changed: the card still
-  // installs the 1.10-Cert-CL-3790078 build.
+function testChapter1Season1StaysOffline() {
+  // Era used to be mapped to the 1.10 card, but its server is now on Season 6
+  // and its launcher rejects the old build. The archive stays installable; the
+  // card stays offline and never opens a dead Era Play/login path.
   const value = season('ch1-s1')
   assert.equal(value.version, '1.10')
   assert.match(value.downloadUrl, /1\.10-Cert-CL-3790078/, 'the Season 1 archive must stay 1.10')
   assert.equal(value.sizeBytes, 6591289197, 'the Season 1 archive size must stay untouched')
-  assert.deepEqual(
-    (value.onlineProviders || []).map((provider) => provider.id),
-    ['era-season-1', 'era-official'],
-    'ch1-s1 must lead with Era Season 1 and keep Era behind it',
+  assert.deepEqual(routeIds(value), [], 'ch1-s1 must have no mapped online provider')
+  assert.equal(value.onlineProvider, undefined)
+  assert.equal(value.onlineProviders, undefined)
+  assert.equal(value.servers, undefined, 'ch1-s1 must not expose local Reboot/Carbon routes')
+  assert.equal(value.archiveInstallable, true, 'ch1-s1 must keep a downloadable archive')
+  assert.match(value.onlineUnavailableMessage || '', /Project Era has moved to Season 6/)
+  assert.match(
+    read('src/App.tsx'),
+    /build\.archiveInstallable === true && seasonManifest\[key\]\?\.downloadUrl/,
+    'the archive route must be explicit and source-backed',
   )
-
+  assert.match(
+    read('src/App.tsx'),
+    /if \(build\.archiveInstallable === true\) return null/,
+    'an archive-only season must not reattach a saved companion launcher',
+  )
+  assert.match(
+    read('src/components/ActiveBuildCard.tsx'),
+    /downloadMode === 'archive'/,
+    'the archive download must stay enabled while Play is offline',
+  )
+  assert.match(
+    read('src/components/ActiveBuildCard.tsx'),
+    /!isInstalled\s*&&\s*launcherReady/,
+    'the secondary download must be hidden once the season is installed',
+  )
+  assert.match(
+    read('src/components/ActiveBuildCard.tsx'),
+    /Download offline archive/,
+    'the archive action must be labeled as offline, not as online play',
+  )
+  assert.match(
+    read('src/components/ActiveBuildCard.tsx'),
+    /build\.archiveInstallable !== true/,
+    'archive-only cards must skip the generic missing-season setup branch',
+  )
+  assert.match(
+    read('src/App.tsx'),
+    /build\.archiveInstallable\s*\? undefined/,
+    'archive installs must not persist a historical launcher id',
+  )
+  assert.match(
+    read('src/lib/profiles.ts'),
+    /options\.clearLauncher/,
+    'archive installs must clear an existing launcher association',
+  )
+  assert.match(
+    read('src/App.tsx'),
+    /clearHistoricalLauncher/,
+    'archive installs must ask the profile writer to clear the launcher',
+  )
+  assert.match(
+    read('src/App.tsx'),
+    /bundledSeason\?\.archiveInstallable === true/,
+    'a stale live manifest must not erase the bundled archive flag',
+  )
+  assert.match(
+    read('src/App.tsx'),
+    /Archive installed/,
+    'archive completion must not tell the player to press Play',
+  )
+  assert.match(
+    read('src/components/ActiveBuildCard.tsx'),
+    /build\.onlineUnavailableMessage \|\| ONLINE_UNAVAILABLE_MESSAGE/,
+    'the card must render the season-specific offline explanation',
+  )
+  assert.match(
+    read('src/components/BuildList.tsx'),
+    /build\.onlineUnavailableMessage \|\| ONLINE_UNAVAILABLE_MESSAGE/,
+    'the library row must render the season-specific offline explanation',
+  )
   const eraSeason1 = providerCatalog().find((entry) => entry.id === 'era-season-1')
-  assert.ok(eraSeason1, 'Era Season 1 must be in the provider catalog')
+  assert.ok(eraSeason1, 'the historical Era Season 1 adapter must remain catalogued')
   assert.equal(eraSeason1.mode, 'external')
-  assert.equal(eraSeason1.launchKind, 'discord')
-  assert.equal(eraSeason1.runtime, undefined, 'Era Season 1 adopts the community launcher')
-  assert.equal(eraSeason1.directLaunch, true, 'Era Season 1 uses the Discord-only launch path')
-  assert.equal(eraSeason1.communityVerified, true)
-  assert.deepEqual(eraSeason1.supportedSeasons, ['ch1-s1'])
-  assert.equal(eraSeason1.discordGate?.inviteUrl, 'https://discord.gg/erafn')
-  assert.equal(eraSeason1.discordGate?.guildId, '802558747695120414')
-  assert.equal(eraSeason1.discordGate?.communityVerified, true)
-  assert.equal(eraSeason1.population?.invite, 'erafn')
-  assert.ok(eraSeason1.launcher, 'Era Season 1 needs launcher detection metadata')
-  assert.equal(providerRuntimeMetadata('era-season-1'), null)
-
-  // The companion adapter drives Era's own library/launch API for this id, and
-  // the handoff names the 1.10 build instead of a bare version.
+  assert.equal(eraSeason1.directLaunch, true, 'the direct-launch adapter keeps its old shape')
+  assert.deepEqual(
+    eraSeason1.supportedSeasons,
+    [],
+    'era-season-1 must not claim any season after 1.10 went offline',
+  )
   assert.equal(COMPANION_PLAY_ADAPTERS['era-season-1'], 'era')
-  assert.match(read('electron/companionPlay.cjs'), /'1\.10': 'Chapter 1 Season 1'/)
 
-  // The rotating Era route keeps its live-season guard; only the Season 1
-  // community entry is pinned, so other Era seasons never claim an old build.
   const eraOfficial = providerCatalog().find((entry) => entry.id === 'era-official')
   assert.ok(eraOfficial?.liveSeason, 'era-official must keep its rotation guard')
-  assert.equal(eraSeason1.liveSeason, undefined, 'era-season-1 is pinned to Season 1')
+  assert.equal(
+    eraOfficial.supportedSeasons.includes('ch1-s1'),
+    false,
+    'era-official must not auto-route a live status sample back to Season 1',
+  )
+  assert.equal(eraSeason1.liveSeason, undefined, 'era-season-1 has no live season')
 }
 
 function testDiscordSeasonDownloadsItsExactArchive() {
@@ -1750,7 +1948,10 @@ function testDiscordSeasonDownloadsItsExactArchive() {
   assert.match(app, /buildVersion: source\.buildVersion \|\| undefined/)
   // The verified downloader records the folder and its launcher, so Play is
   // still there after a restart instead of the card falling back to Download.
-  assert.match(app, /rememberInstalledBuild\(downloaded, result\.folder, launcherProviderId\)/)
+  assert.match(
+    app,
+    /rememberInstalledBuild\(\s*downloaded,\s*result\.folder,\s*launcherProviderId,/,
+  )
   assert.match(
     app,
     /setInstalled\(\(prev\) => \(\{ \.\.\.prev, \[build\.id\]: Boolean\(result\.executable\) \}\)\)/,
@@ -1770,21 +1971,22 @@ function testDiscordSeasonDownloadsItsExactArchive() {
     'Verify & Repair must stay available for a managed install',
   )
   // The card's missing state names the real season download.
-  assert.match(card, /label: `Download \$\{season\.label\}/)
+  assert.match(
+    card,
+    /label:\s*build\.archiveInstallable === true\s*\?\s*`Download offline archive/,
+  )
 
-  // Every Discord-only primary route keeps a real archive to install. Season 1
-  // is not special-cased: Omen, ARC, SunSet, VEX, VYNX, BlueOG, Glow and
-  // Rewind take the exact same download path through their own host.
+  // Every still-mapped Discord-only primary route keeps a real archive to
+  // install. Season 1 is deliberately absent from this list: it has no live
+  // 1.10 host and must stay offline rather than open Era's dead Play path.
+  assert.equal(ch1s1.onlineProvider, undefined, 'ch1-s1 must stay offline')
+  assert.match(ch1s1.onlineUnavailableMessage || '', /No live Chapter 1 Season 1 server/)
   for (const id of [
-    'ch1-s1',
     'ch1-s3',
     'ch1-s4',
     'ch1-s5',
     'ch1-s7',
-    'ch2-s1',
-    'ch3-s1',
     'ch4-s4',
-    'ch5-s1',
   ]) {
     const value = season(id)
     assert.ok(value.downloadUrl, `${id} must keep a real archive for its Discord host`)
@@ -1795,6 +1997,17 @@ function testDiscordSeasonDownloadsItsExactArchive() {
       null,
       `${id} must not pretend its Discord host ships a build downloader`,
     )
+  }
+
+  // Every season without a live host gets the exact same honest fallback as
+  // Season 1: a real archive and a Locate-existing action, never Play, login,
+  // a local Reboot/Carbon route, or a fake online provider.
+  for (const [id, value] of Object.entries(builds.seasons)) {
+    if (routeIds(value).length > 0) continue
+    assert.equal(value.archiveInstallable, true, `${id} must stay archive-installable`)
+    assert.equal(value.servers, undefined, `${id} must not expose local server routes`)
+    assert.ok(value.downloadUrl, `${id} needs its real archive URL`)
+    assert.ok(value.onlineUnavailableMessage, `${id} needs its own offline explanation`)
   }
 }
 
@@ -1858,110 +2071,61 @@ function testCompanionLaunchPayload() {
 }
 
 /**
- * A downloaded online season must open even when its community launcher is
- * missing, broken, or never presses its own Play. VAULTED then starts the
- * exact client it downloaded — online, with no local server and no launcher
- * window in front of the game.
+ * Online seasons are signed in by their community launcher. Play must never
+ * bypass it with the raw exe: an unauthenticated 1.10 client opened Epic's
+ * email/password screen, and Omen's oAC wrapper never exposed the season at
+ * all. The launcher-only route is the honest one.
  */
 function testDirectSeasonStart() {
-  assert.match(MAIN, /async function startSeasonClientDirect\(options = \{\}\)/)
-  assert.match(MAIN, /function seasonClientExecutable\(folder, preferred = ''\)/)
-  assert.match(
-    MAIN,
-    /function directSeasonClientArgs\(providerId\) \{\r?\n  const args = providerFortniteArgs/,
-    'the direct client must receive the community client flags',
-  )
-  const startAt = MAIN.indexOf('async function startSeasonClientDirect(')
-  assert.ok(startAt > 0, 'the direct season start is missing')
-  const body = MAIN.slice(startAt, MAIN.indexOf('function spawnExternalLauncher(', startAt))
-  assert.ok(body.length > 0, 'the direct season start must be a real implementation')
-  const spawnAt = MAIN.indexOf('function spawnSeasonClientProcess(')
-  assert.ok(spawnAt > 0, 'the direct game spawn helper is missing')
-  const spawnBody = MAIN.slice(spawnAt, startAt)
-  assert.match(spawnBody, /spawn\(executable, args, \{/, 'the direct start must truly launch the client')
-  assert.match(spawnBody, /windowsHide: true/, 'the direct start must not flash a console window')
-  assert.doesNotMatch(spawnBody, /shell:\s*true/, 'the direct start must never go through a shell')
-  assert.match(body, /spawnSeasonClientProcess\(variant\.executable, variant\.args/, 'the direct start must use the spawn helper')
-  assert.match(body, /fortniteClientProbe\(\)/, 'an already running client must be adopted')
-  assert.match(
-    body,
-    /const owned = await executablePids\(executable\)/,
-    'only this season exact client may be adopted',
-  )
-  assert.doesNotMatch(
-    body,
-    /processPidsByImage\(\[CLIENT_EXE\]\)/,
-    'adoption must never grab a different build client',
-  )
-  assert.doesNotMatch(
-    body,
-    /A different Fortnite build is already running/,
-    'a junction path must not be reported as another build',
-  )
-  assert.match(body, /registerDirectGameSession\(id, entry, child\)/)
-  assert.match(
-    MAIN,
-    /function registerDirectGameSession\(id, entry, child = null\)[\s\S]{0,1600}?arc:build-exited/,
-    'the card must learn when the directly started client exits',
-  )
   const wrapperAt = MAIN.indexOf('async function openProviderSeasonEntry(')
-  assert.ok(wrapperAt > 0, 'Play needs one launcher-or-direct entry point')
+  assert.ok(wrapperAt > 0, 'Play needs one launcher entry point')
   const wrapper = MAIN.slice(wrapperAt, MAIN.indexOf('async function launchOnlineProvider(', wrapperAt))
   assert.match(wrapper, /openProviderLauncherEntry\(providerId, options\)/)
-  assert.match(wrapper, /startSeasonClientDirect\(\{/, 'Play must fall back to the season client')
+  assert.doesNotMatch(
+    wrapper,
+    /startSeasonClientDirect\(\{/,
+    'Play must never bypass the community launcher with an unauthenticated client',
+  )
   assert.match(
     wrapper,
     /if \(launchOptions\.signInOnly === true\) return handoff/,
     'a sign-in request must never start the game',
   )
+  assert.match(wrapper, /return handoff/, 'the launcher result is returned unchanged')
   assert.match(
     MAIN,
     /async function launchOnlineProvider\(payload\)[\s\S]{0,4000}?openProviderSeasonEntry\(providerId/,
-    'the online route must use the launcher-or-direct entry point',
+    'the online route must use the launcher entry point',
   )
   assert.match(
     MAIN,
     /ipcMain\.handle\('arc:open-provider-launcher', \(_event, providerId, options = \{\}\) =>\r?\n\s*openProviderSeasonEntry\(providerId, options\),/,
-    'the season card must reach the launcher-or-direct entry point',
+    'the season card must reach the launcher entry point',
   )
   const watchAt = MAIN.indexOf('function watchCommunityGameStart({')
   const watchBody = MAIN.slice(watchAt, MAIN.indexOf('function watchCommunityLauncherExit(', watchAt))
-  assert.match(watchBody, /startSeasonClientDirect\(\{/, 'the wait must fall back to the client itself')
-  assert.match(watchBody, /directFallbackMs = 15_000/, 'the launcher gets a bounded chance first')
-  assert.match(
+  assert.doesNotMatch(
     watchBody,
-    /!directAttempted && Date\.now\(\) >= directAt && gameFolder/,
-    'the client is started once the launcher had its chance',
+    /startSeasonClientDirect\(\{/,
+    'the wait must not start an unauthenticated client after a launcher failure',
+  )
+  assert.doesNotMatch(watchBody, /directFallbackMs|directAttempted|directAt/)
+  assert.match(watchBody, /companionGameWaits\.get\(id\) !== token/, 'Stop must cancel the wait')
+  assert.match(watchBody, /oAC\.exe/, 'an Omen oAC session must count as the running game')
+  assert.match(
+    MAIN,
+    /function fortniteClientProbe\(\)[\s\S]{0,900}?oAC\.exe/,
+    'the shared probe must see Omen\'s anticheat-hosted client',
   )
   assert.match(
-    watchBody,
-    /isCompanionLauncherVisible\(windowPid\)/,
-    'a visible launcher sign-in page must never be covered by a direct start',
+    MAIN,
+    /function startCompanionSessionMonitor\(providerId, executable, buildId = ''\)/,
+    'the session monitor must keep the card build id',
   )
   assert.match(
-    watchBody,
-    /cancelled: \(\) => companionGameWaits\.get\(id\) !== token/,
-    'Stop must cancel an in-flight direct start',
-  )
-  assert.match(
-    watchBody,
-    /findCompanionWindowPid\(\[pid, \.\.\.launcherPids\]\)/,
-    'multi-process launchers must be checked through every launcher PID',
-  )
-  assert.match(
-    watchBody,
-    /const lateWindow = await findCompanionWindowPid\(\[pid, \.\.\.latePids\]\)/,
-    'the launcher must be re-checked after the direct spawn',
-  )
-  assert.match(
-    read('electron/companionAutomation.cjs'),
-    /async function isCompanionLauncherVisible\(pid\)/,
-    'the launcher visibility probe must exist',
-  )
-  assert.match(
-    wrapper,
-    /if \(communityProfile\?\.external !== true\) return handoff/,
-    'the direct fallback must never replace a managed provider injector',
+    MAIN,
+    /companion: true,[\s\S]{0,300}?reason: 'client-closed'/,
+    'a launcher-started game must clear its card when it exits',
   )
   assert.match(
     MAIN,
@@ -1969,17 +2133,6 @@ function testDirectSeasonStart() {
     'the season card sends id, not buildId, so both names must resolve',
   )
   assert.match(MAIN, /companionBuildIds\.set\(id, requestedBuildId\)/)
-  assert.match(
-    MAIN,
-    /if \(probe\.ok === true && probe\.running === true\) \{\s*watchForExit\(\)/,
-    'a self-restarted client must keep its exit report',
-  )
-  assert.match(
-    wrapper,
-    /buildId: launchOptions\.buildId \|\| launchOptions\.id \|\| ''/,
-    'the direct start must be tracked under the card season id',
-  )
-  assert.match(body, /if \(cancelled\(\)\) throw new Error\('This launch was cancelled\.'\)/)
   assert.match(
     MAIN,
     /if \(signInOnly && waiting\) \{[\s\S]{0,600}?revealCompanionSignInWindow\(imported\.pid/,
@@ -2111,6 +2264,7 @@ function testBuildDownloadOwnership() {
   for (const [seasonId, providerId] of [
     ['ch1-s2', 'hestia-official'],
     ['ch1-s10', 'neo'],
+    ['ch2-s1', 'eclipse-official'],
     ['ch2-s4', 'retrac-official'],
     ['ch2-s5', 'hydro'],
     ['ch2-s7', 'eon'],
@@ -2134,19 +2288,17 @@ function testBuildDownloadOwnership() {
     )
   }
 
-  // Season 1 -> Era and the other verified Discord communities have no build
-  // downloader of their own. Their exact hosted build is the archive VAULTED
-  // hands to that community launcher on Play.
+  // The verified Discord communities have no build downloader of their own.
+  // Their exact hosted build is the archive VAULTED hands to that community
+  // launcher on Play. Season 1 is no longer in this list because Era stopped
+  // hosting 1.10; its archive remains installable with no Play route.
   for (const [seasonId, providerId] of [
-    ['ch1-s1', 'era-season-1'],
     ['ch1-s3', 'omen-official'],
     ['ch1-s4', 'arc'],
     ['ch1-s5', 'sunset'],
     ['ch1-s7', 'vex-official'],
-    ['ch2-s1', 'vynx-official'],
-    ['ch3-s1', 'origins-official'],
     ['ch4-s2', 'rewind-official'],
-    ['ch4-s4', 'glow'],
+    ['ch4-s4', 'venom'],
   ]) {
     const provider = catalog.get(providerId)
     assert.ok(provider, `${providerId} is missing from the provider catalog`)
@@ -2170,23 +2322,11 @@ function testBuildDownloadOwnership() {
     )
   }
 
-  // BlueOG is not verified; Chapter 3 Season 1's verified Origins launcher is
-  // the install owner instead. A directly-passed unverified Discord row may
-  // never become an archive route.
-  const blueOg = catalog.get('blue-og')
-  assert.ok(blueOg, 'BlueOG is missing from the provider catalog')
-  assert.equal(
-    seasonInstallRoute(blueOg, 'ch3-s1', sources),
-    'none',
-    'an unverified Discord community must not receive a season download',
-  )
-  const origins = catalog.get('origins-official')
-  assert.ok(origins, 'Origins is missing from the provider catalog')
-  assert.equal(
-    seasonInstallRoute(origins, 'ch3-s1', sources),
-    'archive',
-    'the verified Origins route downloads the exact 19.01 build',
-  )
+  // Chapter 3 Season 1 has no verified live route: Origins' invite expired and
+  // BlueOG has no verified public launcher. Choosing the card must fall back to
+  // the archive path, not a dead Discord community.
+  assert.equal(season('ch3-s1').onlineProvider, undefined)
+  assert.equal(seasonInstallRoute(null, 'ch3-s1', sources), 'archive')
 
   // A local/self-hosted route is not in the catalog at all, and a missing
   // source must fall back to Add Build instead of inventing a download.
@@ -2260,8 +2400,17 @@ function testInstallSeasonRequiresExplicitClick() {
   // own launcher owns the download. Metadata alone is not enough: the preflight
   // must check the imported record and the documented install locations.
   assert.match(app, /const ensureSeasonLauncher = useCallback\(/)
-  assert.match(app, /fetchCommunityLauncherStatus\(provider\.id\)/)
+  assert.equal(
+    app.includes('fetchCommunityLauncherStatus'),
+    false,
+    'Step 1 must use the validated detector, not the raw imported record',
+  )
   assert.match(app, /detectProviderLauncher\(provider\.id\)/)
+  assert.match(
+    app,
+    /adoptProviderLauncher\(provider\.id\)/,
+    'a launcher found at its documented path must be recorded for Play',
+  )
   assert.match(app, /pickCommunityLauncherFile\(\)/)
   assert.match(app, /importCommunityLauncherFile\(provider\.id, file\)/)
   assert.match(
@@ -2319,8 +2468,8 @@ function testInstallSeasonRequiresExplicitClick() {
   assert.match(card, /Signing in…/, 'the slot must say Signing in while the popup runs')
   assert.match(
     card,
-    /runtimeRequired && !runtimeReady \? null : launcherSignInRequired \? null/,
-    'Download Season must stay hidden until launcher sign-in succeeds',
+    /runtimeRequired && !runtimeReady \? null : !launcherReady \? null : launcherSignInRequired \? null/,
+    'Download Season must stay hidden until the launcher and its sign-in succeed',
   )
   assert.match(card, /Add existing build/, 'unsourced cards must offer Add Build')
   assert.match(card, /Get build in Discord/, 'Discord-only cards must say where the build comes from')
@@ -2679,7 +2828,7 @@ async function testSeasonRotationGuard() {
   assert.match(read('electron/providerStatus.cjs'), /liveSeasonId: liveSeason\.seasonId/)
   assert.match(
     read('src/App.tsx'),
-    /live\?\.online === true && live\.liveSeasonId \? \[live\.liveSeasonId\]/,
+    /live\?\.online === true && live\.liveSeasonId\s*\?\s*provider\.supportedSeasons\.includes\(live\.liveSeasonId\)/,
     'the renderer must narrow a rotating project to the season it reports',
   )
   assert.match(
@@ -2704,12 +2853,12 @@ async function testSeasonRotationGuard() {
 
 async function testDiscordOnlyNeverCountsOnline() {
   // A Discord-only project with no public game-server endpoint and no
-  // companion launcher must never be probed as a live server. Crystal is still
+  // companion launcher must never be probed as a live server. Slurp is still
   // unverified, unlike the matched ARC / SunSet / VYNX routes.
   let fetched = 0
-  const crystal = providerCatalog().find((entry) => entry.id === 'crystal')
-  assert.ok(crystal, 'Crystal must remain in the catalog for its Discord gate')
-  const status = await probeProviderStatus(crystal, {
+  const slurp = providerCatalog().find((entry) => entry.id === 'slurp')
+  assert.ok(slurp, 'Slurp must remain in the catalog for its Discord gate')
+  const status = await probeProviderStatus(slurp, {
     fetchImpl: async () => {
       fetched += 1
       return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
@@ -2745,7 +2894,7 @@ async function testDiscordOnlyNeverCountsOnline() {
     'the renderer must not hard-code a community as verified',
   )
   assert.equal(
-    providerCatalog().find((entry) => entry.id === 'crystal')?.communityVerified,
+    providerCatalog().find((entry) => entry.id === 'slurp')?.communityVerified,
     false,
     'an unverified community gate must stay locked',
   )
@@ -2780,21 +2929,18 @@ async function testDiscordOnlyNeverCountsOnline() {
   assert.equal(report.counts.LAUNCHER, 0, 'offline mode must not report a launcher as verified')
   assert.equal(
     report.counts.COMMUNITY,
-    11,
-    'every build-matched community is playable (Rewind ×2, Glow, Origins, Omen, Chapter OG/EVO, VEX, ARC, SunSet, VYNX, Era Season 1)',
+    8,
+    'every build-matched community is playable (Rewind, Venom, Omen, Chapter OG/EVO, VEX, ARC, SunSet, VYNX/Eclipse)',
   )
   for (const id of [
     'ch4-s2',
     'ch4-s4',
-    'ch3-s1',
-    'ch5-s1',
     'ch1-s3',
     'ch2-s2',
     'ch1-s7',
     'ch1-s4',
     'ch1-s5',
     'ch2-s1',
-    'ch1-s1',
   ]) {
     assert.equal(
       report.seasons.find((row) => row.id === id)?.state,
@@ -2802,9 +2948,9 @@ async function testDiscordOnlyNeverCountsOnline() {
       `${id} must be reported as a verified community route`,
     )
   }
-  for (const id of ['ch2-s6', 'ch3-s2']) {
+  for (const id of ['ch2-s6', 'ch3-s1', 'ch3-s2', 'ch1-s1', 'ch5-s1', 'ch1-s8', 'ch1-s9']) {
     const row = report.seasons.find((entry) => entry.id === id)
-    assert.equal(row?.state, 'UNAVAILABLE', `${id} has no verified community yet`)
+    assert.equal(row?.state, 'UNAVAILABLE', `${id} must stay offline`)
     assert.equal(row?.wired, false)
   }
 }
@@ -3244,6 +3390,61 @@ function testLauncherLibraryDetection() {
 }
 
 /**
+ * A plain folder scan must not turn a leftover FortniteGame data tree into a
+ * Play-ready install. Exercise the same helper the scan uses with a data-only
+ * folder, a real client, and a launcher-only folder, then verify the scan is
+ * wired to it.
+ */
+function testPlainBuildScanRequiresClient() {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'vaulted-build-scan-'))
+  try {
+    const make = (name, exe) => {
+      const folder = path.join(temp, name)
+      fs.mkdirSync(path.join(folder, 'FortniteGame', 'Binaries', 'Win64'), { recursive: true })
+      if (exe) fs.writeFileSync(path.join(folder, 'FortniteGame', 'Binaries', 'Win64', exe), 'x')
+      return folder
+    }
+    const dataOnly = make('data-only', '')
+    const real = make('real', 'FortniteClient-Win64-Shipping.exe')
+    const launcherOnly = make('launcher-only', 'FortniteLauncher.exe')
+    const { findExecutable } = require('../electron/buildExecutable.cjs')
+
+    assert.equal(
+      findExecutable(dataOnly),
+      null,
+      'a FortniteGame data tree without a client must not count as installed',
+    )
+    assert.equal(
+      findExecutable(launcherOnly),
+      null,
+      'a launcher-only build is not a Shipping client and must stay out of the plain scan',
+    )
+    assert.equal(
+      path.resolve(findExecutable(real)),
+      path.resolve(real, 'FortniteGame', 'Binaries', 'Win64', 'FortniteClient-Win64-Shipping.exe'),
+      'a real client must still be found',
+    )
+  } finally {
+    fs.rmSync(temp, { recursive: true, force: true })
+  }
+
+  const scanAt = MAIN.indexOf('function scanForBuilds')
+  const addAt = MAIN.indexOf('const addFolder = (folder)', scanAt)
+  const addEnd = MAIN.indexOf('const walk = (dir, depth)', addAt)
+  const resolvedAt = MAIN.indexOf('const resolved = path.resolve(folder)', addAt)
+  assert.ok(
+    scanAt > 0 && addAt > scanAt && addEnd > addAt && resolvedAt > addAt && resolvedAt < addEnd,
+    'the plain build scan is missing',
+  )
+  const addBody = MAIN.slice(addAt, addEnd)
+  assert.match(
+    addBody,
+    /if \(!findExecutable\(resolved\)\) return/,
+    'a folder without a real client executable must not be reported as installed',
+  )
+}
+
+/**
  * The community junction is handed back by the launcher's library on the next
  * Play. It must stay a valid pointer to the real build; re-pointing it at
  * itself creates an ELOOP and the launcher then reports the client missing.
@@ -3553,6 +3754,7 @@ async function run() {
   testLauncherOutlivesBootstrapper()
   testLaunchWiring()
   testWorkingSeasons()
+  testEclipseAddsChapter2Season1Route()
   testResearchedLaunchersStayUnwired()
   testLawinServerBan()
   testOnlineRoutes()
@@ -3562,7 +3764,7 @@ async function run() {
   testCardStates()
   testHestiaAddsChapter1Season2Route()
   testVexAddsChapter1Season7Route()
-  testEraAddsChapter1Season1Route()
+  testChapter1Season1StaysOffline()
   testDiscordSeasonDownloadsItsExactArchive()
   testCompanionLaunchPayload()
   testDirectSeasonStart()
@@ -3571,6 +3773,7 @@ async function run() {
   testInstallSeasonRequiresExplicitClick()
       testCompanionDownloadHandoff()
     testLauncherLibraryDetection()
+    testPlainBuildScanRequiresClient()
     testCommunityJunctionRepairsItself()
     testDetectedBuildStaysWithLauncher()
     testEraHeadlessLibrarySeed()

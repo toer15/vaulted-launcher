@@ -518,6 +518,27 @@ async function playOmen({ page, folder, build }) {
     const second = await evaluate(page, omenExpresssion(folder, build))
     if (second?.status === 'played') return second
   }
+  // Omen's Tauri page exposes a real Play button even when its LauncherManager
+  // library API is missing or rejects VAULTED's junction. Click that visible
+  // button through the page: it launches the build Omen just accepted, while
+  // UI Automation cannot see a hidden Tauri window.
+  if (
+    first?.status === 'unsupported' ||
+    first?.status === 'needs-import' ||
+    first?.status === 'failed'
+  ) {
+    const clicked = await evaluate(
+      page,
+      `(() => {
+        const nodes = [...document.querySelectorAll('button, a, [role="button"]')];
+        const play = nodes.find((node) => !node.disabled && /^play$/i.test((node.innerText || '').trim()));
+        if (!play) return JSON.stringify({ clicked: false });
+        play.click();
+        return JSON.stringify({ clicked: true });
+      })()`,
+    )
+    if (clicked?.clicked === true) return { status: 'clicked' }
+  }
   return first
 }
 

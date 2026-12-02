@@ -296,28 +296,6 @@
       }
     },
     {
-      "id": "crystal",
-      "name": "Project Crystal",
-      "label": "Crystal",
-      "mode": "external",
-      "launchKind": "discord",
-      "backendUrl": "https://discord.com/",
-      "website": "https://discord.gg/crystalfn",
-      "launchUrl": "https://discord.gg/AFQSGeXqAU",
-      "auth": "none",
-      "external": true,
-      "discordGate": {
-        "inviteUrl": "https://discord.gg/AFQSGeXqAU",
-        "guildId": "1500857330135208089",
-        "label": "Crystal Discord"
-      },
-      "global": true,
-      "seasons": [
-        "ch2-s5"
-      ],
-      "statusUrl": "https://discord.gg/crystalfn"
-    },
-    {
       "id": "echo",
       "name": "Project Echo",
       "label": "Echo",
@@ -478,33 +456,6 @@
       "statusUrl": "https://discord.gg/9yyBHJTGSb"
     },
     {
-      "id": "ambient",
-      "name": "Ambient",
-      "label": "Ambient",
-      "mode": "external",
-      "launchKind": "discord",
-      "backendUrl": "https://discord.com/",
-      "website": "https://discord.com/servers/ambient-1511812282751914144",
-      "launchUrl": "https://discord.com/servers/ambient-1511812282751914144",
-      "auth": "none",
-      "external": true,
-      "global": true,
-      "population": {
-        "kind": "discord",
-        "invite": "ambient-1511812282751914144",
-        "label": "Discord"
-      },
-      "discordGate": {
-        "inviteUrl": "https://discord.gg/ambient-1511812282751914144",
-        "guildId": "1511812282751914144",
-        "label": "Ambient Discord"
-      },
-      "seasons": [
-        "ch2-s1"
-      ],
-      "statusUrl": "https://discord.com/servers/ambient-1511812282751914144"
-    },
-    {
       "id": "reef",
       "name": "Project Reef",
       "label": "Reef",
@@ -611,61 +562,6 @@
         "ch1-s5"
       ],
       "statusUrl": "https://discord.gg/HRrjapjcCR",
-      "communityVerified": true
-    },
-    {
-      "id": "blue-og",
-      "name": "BlueOG",
-      "label": "BlueOG",
-      "mode": "external",
-      "launchKind": "discord",
-      "backendUrl": "https://discord.com/",
-      "website": "https://discord.gg/cdCgqBvJT6",
-      "launchUrl": "https://discord.gg/cdCgqBvJT6",
-      "auth": "none",
-      "external": true,
-      "global": true,
-      "population": {
-        "kind": "discord",
-        "invite": "cdCgqBvJT6",
-        "label": "Discord"
-      },
-      "discordGate": {
-        "inviteUrl": "https://discord.gg/cdCgqBvJT6",
-        "guildId": "1463219079765561378",
-        "label": "BlueOG Discord"
-      },
-      "seasons": [
-        "ch3-s1"
-      ],
-      "statusUrl": "https://discord.gg/cdCgqBvJT6"
-    },
-    {
-      "id": "glow",
-      "name": "Glow | FR",
-      "label": "Glow",
-      "mode": "external",
-      "launchKind": "discord",
-      "backendUrl": "https://discord.com/",
-      "website": "https://discord.gg/wZf8RaucJd",
-      "launchUrl": "https://discord.gg/wZf8RaucJd",
-      "auth": "none",
-      "external": true,
-      "global": true,
-      "population": {
-        "kind": "discord",
-        "invite": "wZf8RaucJd",
-        "label": "Discord"
-      },
-      "discordGate": {
-        "inviteUrl": "https://discord.gg/wZf8RaucJd",
-        "guildId": "1508886158984216676",
-        "label": "Glow | FR Discord"
-      },
-      "seasons": [
-        "ch4-s4"
-      ],
-      "statusUrl": "https://discord.gg/wZf8RaucJd",
       "communityVerified": true
     },
     {
@@ -872,15 +768,7 @@
       "external": true,
       "global": true,
       "seasons": [
-        "ch1-s1",
-        "ch1-s2",
-        "ch1-s3",
-        "ch1-s4",
-        "ch1-s5",
-        "ch1-s6",
-        "ch1-s7",
-        "ch1-s8",
-        "ch1-s9"
+        "ch1-s6"
       ],
       "statusUrl": "https://api.erafn.dev/api/v1/public/website",
       "liveSeason": {
@@ -941,11 +829,10 @@
       "discordGate": {
         "inviteUrl": "https://discord.gg/erafn",
         "guildId": "802558747695120414",
-        "label": "Era Discord"
+        "label": "Era Discord",
+        "statusOnly": true
       },
-      "seasons": [
-        "ch1-s1"
-      ],
+      "seasons": [],
       "statusUrl": "https://discord.gg/erafn",
       "communityVerified": true
     },
@@ -1034,38 +921,9 @@
         "label": "Rewind Discord"
       },
       "seasons": [
-        "ch4-s2",
-        "ch5-s1"
+        "ch4-s2"
       ],
       "statusUrl": "https://www.rewindmp.com/",
-      "communityVerified": true
-    },
-    {
-      "id": "origins-official",
-      "name": "Project Origins",
-      "label": "Origins",
-      "mode": "external",
-      "launchKind": "discord",
-      "backendUrl": "https://discord.com/",
-      "website": "https://discord.gg/PHfHHukX3",
-      "launchUrl": "https://discord.gg/PHfHHukX3",
-      "auth": "none",
-      "external": true,
-      "global": true,
-      "population": {
-        "kind": "discord",
-        "invite": "PHfHHukX3",
-        "label": "Discord"
-      },
-      "discordGate": {
-        "inviteUrl": "https://discord.gg/PHfHHukX3",
-        "guildId": "1500960775743733942",
-        "label": "Origins Discord"
-      },
-      "seasons": [
-        "ch3-s1"
-      ],
-      "statusUrl": "https://discord.gg/PHfHHukX3",
       "communityVerified": true
     },
     {
@@ -1079,6 +937,7 @@
       "launchUrl": "https://discord.gg/omenmp",
       "auth": "none",
       "external": true,
+      "directLaunch": true,
       "global": true,
       "population": {
         "kind": "discord",
@@ -1090,11 +949,91 @@
         "guildId": "1510765844404109332",
         "label": "Omen Discord"
       },
+      "launcher": {
+        "label": "Omen Launcher",
+        "installedExecutables": [
+          "%PROGRAMFILES%/Omen/OmenLauncher.exe",
+          "%LOCALAPPDATA%/Programs/Omen/OmenLauncher.exe"
+        ],
+        "executableNames": [
+          "OmenLauncher.exe"
+        ],
+        "installRoots": [
+          "%PROGRAMFILES%",
+          "%LOCALAPPDATA%/Programs"
+        ],
+        "processName": "OmenLauncher.exe"
+      },
       "seasons": [
         "ch1-s3"
       ],
       "statusUrl": "https://discord.gg/omenmp",
       "communityVerified": true
+    },
+    {
+      "id": "eclipse-official",
+      "name": "Project Eclipse",
+      "label": "Eclipse",
+      "mode": "external",
+      "launchKind": "official",
+      "backendUrl": "https://eclipsefn.org/",
+      "website": "https://eclipsefn.org/",
+      "launchUrl": "https://eclipsefn.org/",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "statusUrl": "https://eclipsefn.org/status",
+      "population": {
+        "kind": "discord",
+        "invite": "6K6ErfMBaH",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/6K6ErfMBaH",
+        "guildId": "1308064289613021245",
+        "label": "Project Eclipse Discord"
+      },
+      "communityVerified": true,
+      "seasons": [
+        "ch2-s1"
+      ],
+      "runtime": {
+        "kind": "exe",
+        "label": "Eclipse Launcher",
+        "version": "0.3.7",
+        "downloadUrl": "https://github.com/EclipseFN-dev/launcher/releases/latest/download/ProjectEclipse-Setup.exe",
+        "downloadHosts": [
+          "github.com",
+          "release-assets.githubusercontent.com",
+          "objects.githubusercontent.com"
+        ],
+        "installerName": "ProjectEclipse-Setup.exe",
+        "enforceVersion": true,
+        "silentArgs": [
+          "/S"
+        ],
+        "allowUnsigned": true,
+        "interactive": true,
+        "autoInstall": true,
+        "installedExecutables": [
+          "%LOCALAPPDATA%/Programs/Project Eclipse/Project Eclipse.exe",
+          "%LOCALAPPDATA%/Programs/eclipse-launcher/Project Eclipse.exe",
+          "%LOCALAPPDATA%/Project Eclipse/Project Eclipse.exe",
+          "%LOCALAPPDATA%/Eclipse/Project Eclipse.exe",
+          "%PROGRAMFILES%/Project Eclipse/Project Eclipse.exe"
+        ],
+        "executableNames": [
+          "Project Eclipse.exe",
+          "ProjectEclipse.exe"
+        ],
+        "installRoots": [
+          "%LOCALAPPDATA%/Programs",
+          "%LOCALAPPDATA%",
+          "%PROGRAMFILES%"
+        ],
+        "launchArgs": [],
+        "processName": "Project Eclipse.exe"
+      }
     },
     {
       "id": "vynx-official",

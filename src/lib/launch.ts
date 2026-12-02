@@ -521,6 +521,10 @@ export interface LauncherBridge {
   providerCatalog?(): Promise<GlobalBackend[]>
   /** Detect an installed community launcher without downloading anything. */
   providerLauncherDetect?(providerId: string): Promise<ProviderLauncherDetection | null>
+  /** Record a launcher detected at its documented install path. */
+  providerLauncherAdopt?(
+    providerId: string,
+  ): Promise<{ providerId: string; installed: boolean } | null>
   /** Whether the season's own launcher already has a saved account session. */
   launcherAuthStatus?(providerId: string): Promise<LauncherAuthStatus | null>
   /** Scan every companion launcher's saved session for Settings. */
@@ -1018,6 +1022,17 @@ export async function detectProviderLauncher(
     return await window.arc.providerLauncherDetect(providerId)
   } catch (error) {
     throw cleanIpcError(error)
+  }
+}
+
+/** Record a launcher already installed at its documented path, once. */
+export async function adoptProviderLauncher(providerId: string): Promise<boolean> {
+  if (!window.arc?.providerLauncherAdopt) return false
+  try {
+    const result = await window.arc.providerLauncherAdopt(providerId)
+    return result?.installed === true
+  } catch {
+    return false
   }
 }
 

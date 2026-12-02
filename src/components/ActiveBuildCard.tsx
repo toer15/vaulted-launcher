@@ -27,7 +27,7 @@ import { AccountChip } from './AccountChip'
 import { BuildArt } from './BuildArt'
 import { artKeyFor } from '../lib/art'
 import { cx } from '../lib/cx'
-import { formatDownloadSize, formatSpeed } from '../lib/downloadSize'
+import { formatDownloadSize, formatEtaClock, formatSpeed, formatTransferProgress } from '../lib/downloadSize'
 import { lobbyPlayers } from '../lib/friends'
 import { openDiscordInvite } from '../lib/launch'
 import {
@@ -87,6 +87,18 @@ interface ActiveBuildCardProps {
     error?: string | null
   } | null
   onInstallRuntime?: () => void
+  /** Step 1 of a launcher-backed season: the launcher must exist before the build. */
+  launcherSetup?: {
+    label: string
+    installed: boolean
+    busy?: boolean
+    error?: string | null
+    /** the first launcher probe has not answered yet */
+    checking?: boolean
+    /** pinned Discord invite for a launcher distributed through the community */
+    discordUrl?: string | null
+    onInstall: () => void
+  } | null
   /** explicit Install Season action: the only path allowed to start a download */
   onInstallSeason?: () => void
   /** the season's companion launcher account is required before downloading */
@@ -166,18 +178,6 @@ interface ActiveBuildCardProps {
   onDelete?: () => void
   onChangeBuild: () => void
   onAddBuild: () => void
-}
-
-function formatEta(seconds: number | null | undefined): string | null {
-  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return null
-  if (seconds <= 45) return 'Less than a minute left'
-
-  const totalMinutes = Math.max(1, Math.ceil(seconds / 60))
-  if (totalMinutes < 60) return `About ${totalMinutes} min left`
-
-  const hours = Math.floor(totalMinutes / 60)
-  const minutes = totalMinutes % 60
-  return minutes === 0 ? `About ${hours} hr left` : `About ${hours} hr ${minutes} min left`
 }
 
 function statusToneFor(
@@ -333,6 +333,7 @@ export function ActiveBuildCard({
   onSignIn,
   runtime = null,
   onInstallRuntime,
+  launcherSetup = null,
   onInstallSeason,
   launcherSignInRequired = false,
   launcherSigningIn = false,
@@ -437,6 +438,7 @@ export function ActiveBuildCard({
     isOnlineProvider ||
       build.launcherProviderId ||
       downloadMode === 'launcher' ||
+      downloadMode === 'archive' ||
       launcherDetected ||
       launcherAccountLabel ||
       (autoGlobalBackend && (autoGlobalBackend.mode === 'external' || autoGlobalBackend.external)),
@@ -517,31 +519,73 @@ export function ActiveBuildCard({
   )
   const companionSeason =
     externalHero || runtimeRequired || discordSetupEligible || installedExternalRoute
-  const stepOneComplete = runtimeRequired ? runtimeReady : Boolean(discordGateVerified || launcherDetected)
+  // A launcher-backed season has an explicit three-stage setup:
+  // 1. install the launcher, 2. install the season, 3. play. The season cannot
+  // be installed or started until the launcher exists on this PC.
+  const launcherRequired = Boolean(launcherSetup)
+  const launcherReady = !launcherSetup || launcherSetup.installed
+  const seasonInstallLabel =
+    launcherRequired || runtimeRequired ? 'Install Season' : 'Download Season'
+  const launcherChecking = launcherSetup?.checking === true
+  const launcherBusy = launcherSetup?.busy === true
+  // Never replace Stop or an in-flight download with the launcher gate while
+  // the game is already running or a transfer is underway. Detection can lag
+  // for a frame after Start; that must not hide the Stop button.
+  const launcherGateActive =
+    launcherRequired &&
+    !launcherReady &&
+    !launcherChecking &&
+    (state === 'missing' || state === 'ready' || state === 'error')
+  const stepOneComplete = launcherRequired
+    ? launcherReady
+    : runtimeRequired
+      ? runtimeReady
+      : Boolean(discordGateVerified || launcherDetected)
   const setupBanner =
-    !archived && state === 'missing'
-      ? discordSetupLocked
-        ? `Step 1 — Join & Verify ${discordProjectLabel} Discord to unlock the season install.`
-        : runtimeRequired && !runtimeReady
-          ? `Step 1 — Install ${runtimeLabel} to unlock the season install.`
-          : null
-      : null
+    !archived && state === 'missing' && launcherGateActive
+      ? null
+      : !archived && state === 'missing'
+        ? discordSetupLocked
+          ? `Step 1 — Join & Verify ${discordProjectLabel} Discord to unlock the season install.`
+          : runtimeRequired && !runtimeReady
+            ? `Step 1 — Install ${runtimeLabel} to unlock the season install.`
+            : null
+        : null
   const downloadUnlocked =
     hasDownloadSource &&
     !busy &&
     !archived &&
+    !isInstalled &&
+    launcherReady &&
     (discordDownload ||
       (runtimeReady &&
         !requiresSignIn &&
         !launcherSignInRequired &&
         !discordSetupLocked &&
-        (downloadMode === 'launcher' || onlineIsPlayable(playMode))))
-  // Every online season shows the Step 1/2/3 sequence until its real Fortnite
-  // build is installed, including seasons an external launcher runs afterwards.
-  const setupSequence = !archived && state === 'missing'
-  const etaLabel = download?.phase === 'downloading' ? formatEta(download.etaSeconds) : null
-  const speedLabel = download?.phase === 'downloading' ? formatSpeed(download.speedBytesPerSecond) : null
-  const rateLabel = [speedLabel, etaLabel].filter(Boolean).join(' · ') || null
+        (downloadMode === 'launcher' ||
+          downloadMode === 'archive' ||
+          onlineIsPlayable(playMode))))
+  // Every launcher-backed season shows the Step 1/2/3 sequence until Play is
+  // reachable. A missing launcher keeps the gate visible even after the build
+  // folder is already on disk.
+  const setupSequence =
+    !archived &&
+    build.archiveInstallable !== true &&
+    (state === 'missing' ||
+      launcherGateActive ||
+      (launcherChecking && (state === 'ready' || state === 'error')))
+  const liveTransfer = download?.phase === 'downloading'
+  // A zero-byte sample after data has started is a real stall, not "still
+  // measuring". Showing it plainly stops an ETA from looking frozen when the
+  // server has stopped sending.
+  const stalled = liveTransfer && download?.speedBytesPerSecond === 0 && (download?.received ?? 0) > 0
+  const etaLabel = liveTransfer ? formatEtaClock(download?.etaSeconds) ?? (stalled ? 'Stalled' : null) : null
+  const speedLabel = liveTransfer
+    ? formatSpeed(download?.speedBytesPerSecond) ?? (stalled ? '0 MB/s' : null)
+    : null
+  const transferLabel = liveTransfer
+    ? formatTransferProgress(download?.received, download?.total)
+    : null
   const downloadSizeLabel = downloadSize ? formatDownloadSize(downloadSize) : null
   const showRemove = Boolean(canRemove && isInstalled && !busy && state !== 'running' && onDelete)
   const showVerify = Boolean(canVerify && isInstalled && !busy && state !== 'running' && onVerify)
@@ -626,7 +670,7 @@ export function ActiveBuildCard({
       : null
   const unavailableMessage = communityLockedLabel
     ? communityLockedMessage(communityLockedLabel)
-    : ONLINE_UNAVAILABLE_MESSAGE
+    : build.onlineUnavailableMessage || ONLINE_UNAVAILABLE_MESSAGE
   const onlineUnavailableForPlay =
     onlineUnavailable &&
     isInstalled &&
@@ -679,7 +723,10 @@ export function ActiveBuildCard({
             }
           : hasDownloadSource
             ? {
-                label: `Download ${season.label}${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}`,
+                label:
+                  build.archiveInstallable === true
+                    ? `Download offline archive${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}`
+                    : `Download ${season.label}${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}`,
                 icon: Download,
                 background: 'linear-gradient(120deg, #34d399, #059669)',
                 glow: 'rgba(16,185,129,0.55)',
@@ -710,10 +757,12 @@ export function ActiveBuildCard({
             : download?.phase === 'verifying'
               ? 'Verifying checksum…'
               : download?.percent != null
-            ? rateLabel
-              ? `Downloading… ${download.percent}% · ${rateLabel}`
+            ? speedLabel
+              ? `Downloading… ${download.percent}% · ${speedLabel}`
               : `Downloading… ${download.percent}%`
-            : 'Downloading…',
+            : speedLabel
+              ? `Downloading… ${speedLabel}`
+              : 'Downloading…',
       icon: Loader2,
       background: 'linear-gradient(120deg, #10b981, #047857)',
       glow: 'rgba(16,185,129,0.45)',
@@ -749,7 +798,8 @@ export function ActiveBuildCard({
     background: 'linear-gradient(120deg, #64748b, #334155)',
     glow: 'rgba(100,116,139,0.35)',
   }
-  const downloadPausedOffline = state === 'paused' && !onlineIsPlayable(playMode)
+  const downloadPausedOffline =
+    state === 'paused' && !onlineIsPlayable(playMode) && downloadMode !== 'archive'
   const statePrimary = archived
     ? {
         label: 'Archive only',
@@ -760,9 +810,9 @@ export function ActiveBuildCard({
     : defaultStatePrimary
 
   const externalStart =
-    companionSeason && isInstalled && state === 'ready'
+    companionSeason && isInstalled && state === 'ready' && launcherReady
       ? {
-          label: 'Start',
+          label: 'Play Season',
           icon: Play,
           background: 'linear-gradient(120deg, #34d399, #059669)',
           glow: 'rgba(16,185,129,0.55)',
@@ -829,7 +879,10 @@ export function ActiveBuildCard({
         }
       : externalWaitingStop ?? externalStart ?? statePrimary
   const primaryBusy =
-    busy && !externalWaitingStop && !requiresSignIn && !accountConnectRequired
+    busy &&
+    !externalWaitingStop &&
+    !requiresSignIn &&
+    !accountConnectRequired
   const primaryDisabled =
     archived ||
     onlineUnavailableForPlay ||
@@ -849,40 +902,48 @@ export function ActiveBuildCard({
   const statusText: Record<BuildState, string> = {
     missing: onlineUnavailableForPlay
       ? 'No live online server for this season right now.'
-      : setupBanner
-      ? 'Complete Step 1 to unlock the season install.'
+      : launcherChecking
+        ? 'Checking for the season launcher on this PC…'
+        : launcherGateActive
+        ? `Step 1 — install ${launcherSetup?.label || 'the launcher'} to unlock the season install.`
+        : setupBanner
+          ? 'Complete Step 1 to unlock the season install.'
       : launcherSignInRequired && !requiresSignIn
-      ? `Sign in to ${launcherSignInLabel} to unlock Download Season.`
+      ? `Sign in to ${launcherSignInLabel} to unlock ${seasonInstallLabel}.`
       : discordDownload
         ? 'Download this build from its community Discord, then add the folder here.'
         : discordSetupEligible
         ? requiresSignIn
           ? 'Step 2 — sign in to unlock the season install.'
-          : `Download Season installs the exact ${season.label} build${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}, then Play opens ${autoGlobalBackend?.label || 'its community launcher'}.`
+          : `${seasonInstallLabel} installs the exact ${season.label} build${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}, then Play opens ${autoGlobalBackend?.label || 'its community launcher'}.`
       : externalHero
       ? requiresSignIn
         ? 'Step 2 — sign in to unlock the season install.'
         : runtimeRequired && !runtimeReady
           ? `Step 1 — install ${runtimeLabel} to unlock the season download.`
-          : `Download Season installs the exact ${season.label} build${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}, then Play opens ${autoGlobalBackend?.label || 'its community launcher'}.`
+          : `${seasonInstallLabel} installs the exact ${season.label} build${downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}, then Play opens ${autoGlobalBackend?.label || 'its community launcher'}.`
       : officialExternal
       ? runtimeRequired && !runtime?.installed
         ? `Step 1 — install ${runtimeLabel} to unlock the season download.`
         : requiresSignIn
           ? 'Step 2 — sign in to unlock the season download.'
           : hasDownloadSource
-            ? `Ready — ${downloadSizeLabel ? `${downloadSizeLabel} download. ` : ''}Download Season unlocks the exact 14.60 build.`
+            ? `Ready — ${downloadSizeLabel ? `${downloadSizeLabel} download. ` : ''}${seasonInstallLabel} unlocks the exact 14.60 build.`
             : 'No download source is configured for this season yet.'
       : runtimeRequired && !runtime?.installed
         ? `Install ${runtimeLabel} first.`
         : addExistingBuild
           ? 'No launcher or Discord source is mapped for this season — add a build folder you downloaded elsewhere.'
           : requiresSignIn
-              ? 'Sign in to unlock Download Season.'
+              ? `Sign in to unlock ${seasonInstallLabel}.`
               : hasDownloadSource
-      ? downloadSizeLabel
-        ? `Not on this PC yet — ${downloadSizeLabel} download.`
-        : 'Not on this PC yet — download it to play.'
+      ? build.archiveInstallable === true
+        ? downloadSizeLabel
+          ? `Not on this PC yet — ${downloadSizeLabel} offline archive.`
+          : 'Not on this PC yet — offline archive.'
+        : downloadSizeLabel
+          ? `Not on this PC yet — ${downloadSizeLabel} download.`
+          : 'Not on this PC yet — download it to play.'
       : 'Not on this PC, and no download source for this season.',
     paused:
       download?.percent != null
@@ -899,18 +960,20 @@ export function ActiveBuildCard({
             ? 'Verifying the archive checksum…'
             : 'Downloading the build…',
     ready:
-      communityHosted
-        ? `Ready — Start opens ${communityHostLabel || 'the community launcher'} and hands it this downloaded build; press Play there and VAULTED hides it when Fortnite starts.`
+      launcherGateActive
+        ? `Step 1 — install ${launcherSetup?.label || 'the launcher'} to unlock Play.`
+        : communityHosted
+        ? `Ready — Play Season opens ${communityHostLabel || 'the community launcher'} and hands it this downloaded build; press Play there and VAULTED hides it when Fortnite starts.`
         : // Discord-only communities have no launcher app: Start joins one of
           // their live public servers with VAULTED's own direct launch.
           discordSetupEligible
-        ? `Ready — Start joins a live ${season.label} server.`
+        ? `Ready — Play Season joins a live ${season.label} server.`
         : companionSeason
-        ? `Ready — Start launches ${season.label} in ${autoGlobalBackend?.label || 'the community launcher'}.`
+        ? `Ready — Play Season launches ${season.label} in ${autoGlobalBackend?.label || 'the community launcher'}.`
         : discordLocked
         ? `Ready — join ${discordGate?.label || 'the community Discord'} to unlock online play.`
         : onlineUnavailable
-        ? ONLINE_UNAVAILABLE_MESSAGE
+        ? unavailableMessage
         : playMode?.availability === 'launcher' && !playMode?.online
         ? playMode?.externalAvailable
           ? 'Ready — Play opens the community launcher that hosts this season.'
@@ -1295,8 +1358,11 @@ export function ActiveBuildCard({
             <div className="mb-3">
               <div className="h-2.5 w-full overflow-hidden rounded-full border border-white/[0.06] bg-black/50">
                 <div
-                  className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-emerald-300 shadow-[0_0_18px_rgba(52,211,153,0.65)] transition-[width] duration-300 ease-out"
-                  style={{ width: `${download.percent ?? 18}%` }}
+                  className={cx(
+                    'h-full rounded-full bg-gradient-to-r from-emerald-400 to-emerald-300 shadow-[0_0_18px_rgba(52,211,153,0.65)] transition-[width] duration-300 ease-out',
+                    download.phase === 'downloading' && download.percent == null && 'animate-pulse opacity-60',
+                  )}
+                  style={{ width: download.percent != null ? `${download.percent}%` : '100%' }}
                 />
               </div>
               <div className="mt-1.5 flex items-center justify-between text-[11px]">
@@ -1311,14 +1377,40 @@ export function ActiveBuildCard({
                         ? 'Unpacking archive…'
                         : download.phase === 'verifying'
                           ? 'Verifying checksum…'
-                          : rateLabel
-                            ? `Downloading build… · ${rateLabel}`
-                            : 'Downloading build…'}
+                          : 'Downloading build…'}
                 </span>
                 <span className="font-mono font-semibold text-emerald-300">
                   {download.percent != null ? `${download.percent}%` : '…'}
                 </span>
               </div>
+              {liveTransfer && (
+                <div className="mt-2 grid grid-cols-3 gap-px overflow-hidden rounded-xl border border-white/[0.07] bg-white/[0.07] text-[10px]">
+                  <div className="min-w-0 bg-[#0a1119]/95 px-2.5 py-2">
+                    <p className="text-[8px] font-semibold uppercase tracking-[0.12em] text-fog/60">
+                      Downloaded
+                    </p>
+                    <p className="mt-0.5 whitespace-nowrap font-mono text-[10.5px] font-semibold text-mist">
+                      {transferLabel ?? 'Starting…'}
+                    </p>
+                  </div>
+                  <div className="min-w-0 bg-[#0a1119]/95 px-2.5 py-2">
+                    <p className="text-[8px] font-semibold uppercase tracking-[0.12em] text-fog/60">
+                      Speed
+                    </p>
+                    <p className="mt-0.5 whitespace-nowrap font-mono text-[10.5px] font-semibold text-emerald-300">
+                      {speedLabel ?? 'Measuring…'}
+                    </p>
+                  </div>
+                  <div className="min-w-0 bg-[#0a1119]/95 px-2.5 py-2">
+                    <p className="text-[8px] font-semibold uppercase tracking-[0.12em] text-fog/60">
+                      Time left
+                    </p>
+                    <p className="mt-0.5 whitespace-nowrap font-mono text-[10.5px] font-semibold text-emerald-200">
+                      {etaLabel ?? 'Calculating…'}
+                    </p>
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1518,7 +1610,58 @@ export function ActiveBuildCard({
                   {setupSequence ? (
                     <div className="flex min-w-0 flex-1 flex-col gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        {runtimeRequired && !runtimeReady && (
+                        {launcherSetup && !launcherSetup.installed && (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              if (!launcherBusy && !launcherChecking) launcherSetup.onInstall()
+                            }}
+                            disabled={launcherBusy || launcherChecking}
+                            title={
+                              launcherChecking
+                                ? 'Checking this PC for the season launcher…'
+                                : `Install ${launcherSetup.label} before installing or playing this season`
+                            }
+                            className={cx(
+                              'inline-flex items-center gap-2 rounded-xl px-4 py-3 text-[12.5px] font-semibold text-white shadow-[0_14px_34px_-16px_rgba(124,140,255,0.65)] transition-all duration-200',
+                              launcherBusy || launcherChecking
+                                ? 'cursor-progress opacity-85'
+                                : 'hover:-translate-y-0.5 hover:brightness-110 active:translate-y-0 active:scale-[0.99]',
+                            )}
+                            style={{ background: 'linear-gradient(120deg, #7c8cff, #4752c4)' }}
+                          >
+                            {launcherBusy || launcherChecking ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <Download className="h-4 w-4" />
+                            )}
+                            <span>
+                              {launcherChecking
+                                ? 'Checking launcher…'
+                                : launcherBusy
+                                  ? `Installing ${launcherSetup.label}…`
+                                  : `Install ${launcherSetup.label}`}
+                            </span>
+                          </button>
+                        )}
+
+                        {launcherSetup && !launcherSetup.installed && launcherSetup.discordUrl && (
+                          <button
+                            type="button"
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              void openDiscordInvite(launcherSetup.discordUrl || '')
+                            }}
+                            title={`Open ${launcherSetup.label} Discord to download the launcher`}
+                            className="inline-flex items-center gap-2 rounded-xl border border-[#5865F2]/40 bg-[#5865F2]/15 px-3.5 py-3 text-[11.5px] font-semibold text-[#c7ccff] transition-colors duration-200 hover:border-[#5865F2]/70 hover:bg-[#5865F2]/25 hover:text-white"
+                          >
+                            <MessageCircle className="h-4 w-4" />
+                            Get launcher in Discord
+                          </button>
+                        )}
+
+                        {runtimeRequired && !runtimeReady && launcherReady && (
                           <button
                             type="button"
                             onClick={(event) => {
@@ -1562,14 +1705,14 @@ export function ActiveBuildCard({
                           </button>
                         )}
 
-                        {requiresSignIn && !addExistingBuild && !discordDownload && (
+                        {requiresSignIn && !addExistingBuild && !discordDownload && launcherReady && (
                           <button
                             type="button"
                             onClick={(event) => {
                               event.stopPropagation()
                               onSignIn?.()
                             }}
-                            title={`Sign in to unlock Download Season for ${season.label}`}
+                            title={`Sign in to unlock ${seasonInstallLabel} for ${season.label}`}
                             className="inline-flex items-center gap-2 rounded-xl border border-emerald-300/35 bg-emerald-400/[0.1] px-4 py-3 text-[12.5px] font-semibold text-emerald-100 transition-colors duration-200 hover:border-emerald-300/65 hover:bg-emerald-400/15 hover:text-white"
                           >
                             <LogIn className="h-4 w-4" />
@@ -1578,6 +1721,7 @@ export function ActiveBuildCard({
                         )}
 
                         {launcherSignInRequired &&
+                          launcherReady &&
                           !requiresSignIn &&
                           !addExistingBuild &&
                           !discordDownload && (
@@ -1594,7 +1738,7 @@ export function ActiveBuildCard({
                                 ? `Checking ${launcherSignInLabel} account…`
                                 : launcherSigningIn
                                   ? `Signing in to ${launcherSignInLabel}…`
-                                  : `Sign in to ${launcherSignInLabel} to unlock Download Season`
+                                  : `Sign in to ${launcherSignInLabel} to unlock ${seasonInstallLabel}`
                             }
                             className={cx(
                               'inline-flex items-center gap-2 rounded-xl px-4 py-3 text-[12.5px] font-semibold text-white shadow-[0_14px_34px_-16px_rgba(16,185,129,0.8)] transition-all duration-200',
@@ -1618,7 +1762,7 @@ export function ActiveBuildCard({
                           </button>
                         )}
 
-                        {addExistingBuild && state === 'missing' ? (
+                        {addExistingBuild && state === 'missing' && launcherReady ? (
                           <button
                             type="button"
                             onClick={(event) => {
@@ -1631,7 +1775,7 @@ export function ActiveBuildCard({
                             <FolderPlus className="h-4 w-4" />
                             <span>Add existing build</span>
                           </button>
-                        ) : discordSetupLocked ? (
+                        ) : discordSetupLocked && launcherReady ? (
                           <button
                             type="button"
                             onClick={(event) => {
@@ -1644,7 +1788,7 @@ export function ActiveBuildCard({
                             <MessageCircle className="h-4 w-4" />
                             <span>Verify {discordProjectLabel} Discord</span>
                           </button>
-                        ) : runtimeRequired && !runtimeReady ? null : launcherSignInRequired ? null : (
+                        ) : runtimeRequired && !runtimeReady ? null : !launcherReady ? null : launcherSignInRequired ? null : (
                           <button
                             type="button"
                             onClick={(event) => {
@@ -1661,7 +1805,9 @@ export function ActiveBuildCard({
                                 ? 'Open the community Discord and download this season build there.'
                                 : discordSetupLocked
                                 ? `Join and verify ${discordGate?.label || 'the community Discord'} first.`
-                                : downloadMode !== 'launcher' && !onlineIsPlayable(playMode)
+                                : downloadMode !== 'launcher' &&
+                                    downloadMode !== 'archive' &&
+                                    !onlineIsPlayable(playMode)
                                 ? 'Download unlocks when this season has a real online launcher or live server.'
                                 : !hasDownloadSource
                                 ? 'No download source is available for this season.'
@@ -1688,7 +1834,7 @@ export function ActiveBuildCard({
                             <span>
                               {discordDownload
                                 ? 'Get build in Discord'
-                                : runtimeRequired && runtimeReady
+                                : launcherRequired || runtimeRequired
                                   ? 'Install Season'
                                   : 'Download Season'}
                               {!discordDownload && downloadSizeLabel ? ` · ${downloadSizeLabel}` : ''}
@@ -1697,25 +1843,53 @@ export function ActiveBuildCard({
                         )}
                       </div>
 
-                      {(runtimeRequired || discordSetupLocked) && (
+                      {(launcherRequired || runtimeRequired || discordSetupLocked) && (
                         <div className="flex flex-wrap items-center gap-2 text-[10px] font-semibold uppercase tracking-[0.1em]">
-                          <span className={stepOneComplete ? 'text-emerald-300' : 'text-fog'}>
-                            1 · {runtimeRequired ? 'Runtime' : 'Discord'}
-                          </span>
-                          <span className="text-fog/40">→</span>
-                          <span
-                            className={
-                              !requiresSignIn && !launcherSignInRequired
-                                ? 'text-emerald-300'
-                                : 'text-fog'
-                            }
-                          >
-                            2 · Sign in
-                          </span>
-                          <span className="text-fog/40">→</span>
-                          <span className={downloadUnlocked ? 'text-emerald-300' : 'text-fog'}>
-                            3 · Download
-                          </span>
+                          {launcherRequired ? (
+                            <>
+                              <span className={launcherReady ? 'text-emerald-300' : 'text-fog'}>
+                                1 · Launcher
+                              </span>
+                              <span className="text-fog/40">→</span>
+                              <span
+                                className={
+                                  launcherReady && isInstalled ? 'text-emerald-300' : 'text-fog'
+                                }
+                              >
+                                2 · Season
+                              </span>
+                              <span className="text-fog/40">→</span>
+                              <span
+                                className={
+                                  launcherReady && isInstalled
+                                    ? 'text-emerald-300'
+                                    : 'text-fog'
+                                }
+                              >
+                                3 · Play
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className={stepOneComplete ? 'text-emerald-300' : 'text-fog'}>
+                                1 · {runtimeRequired ? 'Runtime' : 'Discord'}
+                              </span>
+                              <span className="text-fog/40">→</span>
+                              <span
+                                className={
+                                  !requiresSignIn && !launcherSignInRequired
+                                    ? 'text-emerald-300'
+                                    : 'text-fog'
+                                }
+                              >
+                                2 · Sign in
+                              </span>
+                              <span className="text-fog/40">→</span>
+                              <span className={downloadUnlocked ? 'text-emerald-300' : 'text-fog'}>
+                                3 · Download
+                              </span>
+                            </>
+                          )}
                         </div>
                       )}
 
@@ -1749,6 +1923,11 @@ export function ActiveBuildCard({
                       {runtime?.error && (
                         <p className="max-w-xl text-[10.5px] leading-relaxed text-rose-200" role="alert">
                           {runtime.error}
+                        </p>
+                      )}
+                      {launcherSetup?.error && !runtime?.error && (
+                        <p className="max-w-xl text-[10.5px] leading-relaxed text-rose-200" role="alert">
+                          {launcherSetup.error}
                         </p>
                       )}
                     </div>

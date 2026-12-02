@@ -1,7 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { ShieldCheck } from 'lucide-react'
 import { ActiveBuildCard } from './components/ActiveBuildCard'
 import { AutoFixView, type AutoFixEntryView } from './components/AutoFixView'
+import { HubCommunityView } from './components/HubCommunityView'
+import { HubDownloadsView } from './components/HubDownloadsView'
+import { HubHome } from './components/HubHome'
+import { HubLaunchersView } from './components/HubLaunchersView'
+import { HubLibraryView } from './components/HubLibraryView'
+import { HubSidebar } from './components/HubSidebar'
+import { HubTitleBar } from './components/HubTitleBar'
 import { AddBuildDialog } from './components/AddBuildDialog'
+import { CommunityLauncherPanel } from './components/CommunityLauncherPanel'
 import { ConnectAccountModal } from './components/ConnectAccountModal'
 import { LauncherSignInModal } from './components/LauncherSignInModal'
 import { SignInModal } from './components/SignInModal'
@@ -46,8 +55,8 @@ import {
   cleanupBuildStorage,
   closeBuildProcess,
   deleteBuild,
+  adoptProviderLauncher,
   detectProviderLauncher,
-  fetchCommunityLauncherStatus,
   fetchProviderRuntimeStatus,
   getBuildSize,
   hasNativeBridge,
@@ -111,6 +120,8 @@ import {
 } from './lib/network'
 import { accentForChapter, buildFromPath, executableFor, folderNameOf } from './lib/seasons'
 import { buildSeasonManifest, runtimeProfileFor } from './lib/manifest'
+import { buildLauncherCards, type HubLauncher } from './lib/launcherHub'
+import type { HubView } from './lib/hubView'
 import {
   applyProfilesToBuilds,
   emptyProfiles,
@@ -137,6 +148,7 @@ import {
   type ProviderBuildIssue,
 } from './lib/providerErrors'
 import defaultBuilds from './assets/builds.json'
+import providerFixture from '../resources/providers/provider.json'
 import { buildForSeason, ensureAllSeasons, seedBuilds, sortBuilds } from './lib/sampleBuilds'
 import { loadState, saveState, uid } from './lib/storage'
 import { useItemShop } from './lib/useItemShop'
@@ -161,6 +173,23 @@ import type {
 
 const PROFILE = { outfit: 'Renegade Raider', level: 87, cosmetics: 214 }
 const APP_VERSION = __APP_VERSION__
+// Browser previews have no preload bridge. Keep the real bundled catalog so the
+// hub can be reviewed without inventing a parallel demo dataset; Electron still
+// replaces it with the live runtime catalog as soon as IPC is available.
+const PREVIEW_PROVIDERS = (providerFixture.providers as Array<Record<string, unknown>>).map(
+  (provider) => ({
+    ...provider,
+    communityVerified: provider.communityVerified === true,
+    discordGate: provider.discordGate
+      ? {
+          providerId: provider.id,
+          communityVerified: provider.communityVerified === true,
+          ...(provider.discordGate as Record<string, unknown>),
+        }
+      : undefined,
+    supportedSeasons: Array.isArray(provider.seasons) ? provider.seasons : [],
+  }),
+) as unknown as GlobalBackend[]
 const TOAST_TTL = 4200
 
 function lobbyAddress(address: string): string {
@@ -196,11 +225,11 @@ function companionDownloadNote(companion?: CompanionDownloadResult): string {
   }
   if (!companion.installed) {
     return companion.installSource === 'official'
-      ? `${companion.label} could not be installed automatically — check the connection, then press Start to retry.`
-      : `${companion.label} is not on this PC yet; install it from its Discord download channel and Start will pick it up automatically.`
+      ? `${companion.label} could not be installed automatically — check the connection, then press Play Season to retry.`
+      : `${companion.label} is not on this PC yet; install it from its Discord download channel and Play Season will pick it up automatically.`
   }
   if (companion.error) {
-    return `${companion.label} is installed but could not start automatically — open it once, then press Start.`
+    return `${companion.label} is installed but could not start automatically — open it once, then press Play Season.`
   }
   return ''
 }
@@ -400,7 +429,15 @@ export default function App() {
   const [launcherDetections, setLauncherDetections] = useState<
     Record<string, ProviderLauncherDetection>
   >({})
+  // A provider is "checking" only while its first probe is in flight. Storing
+  // the completed answer lets the card suppress a false Install flash without
+  // leaving a missing launcher stuck behind a spinner forever.
+  const [launcherChecks, setLauncherChecks] = useState<Record<string, boolean>>({})
   const [runtimeProgress, setRuntimeProgress] = useState<Record<string, ProviderRuntimeProgress>>({})
+  const [launcherImportBusy, setLauncherImportBusy] = useState<Record<string, boolean>>({})
+  const [launcherImportError, setLauncherImportError] = useState<
+    Record<string, string | null>
+  >({})
   const pausedDownloadIds = useRef(new Set<string>())
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [runningId, setRunningId] = useState<string | null>(null)
@@ -416,7 +453,8 @@ export default function App() {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [toasts, setToasts] = useState<ToastMessage[]>([])
-  const [view, setView] = useState<'home' | 'shop' | 'settings' | 'friends' | 'autofix'>('home')
+  const [view, setView] = useState<HubView>('home')
+  const [hubImportLauncher, setHubImportLauncher] = useState<HubLauncher | null>(null)
   const [friendRequests, setFriendRequests] = useState(0)
   const [verifyJobs, setVerifyJobs] = useState<Record<string, VerifyJob>>({})
   // Auto-Fix runs outside the season card so one pass can cover every
@@ -472,7 +510,9 @@ export default function App() {
   const [activeCounts, setActiveCounts] = useState<Record<string, number>>({})
   const [onlineLobbies, setOnlineLobbies] = useState<LobbyInfo[]>([])
   const [communityServers, setCommunityServers] = useState<CommunityServer[]>([])
-  const [providerCatalog, setProviderCatalog] = useState<GlobalBackend[]>([])
+  const [providerCatalog, setProviderCatalog] = useState<GlobalBackend[]>(() =>
+    hasNativeBridge() ? [] : PREVIEW_PROVIDERS,
+  )
   const [providerLiveStatus, setProviderLiveStatus] = useState<Record<string, ProviderLiveStatus>>({})
   const [communityStatuses, setCommunityStatuses] = useState<CommunityProviderStatus[]>([])
   const [providerBuilds, setProviderBuilds] = useState<Record<string, ProviderBuild[]>>({})
@@ -555,7 +595,11 @@ export default function App() {
         // hosting right now. Narrow that provider to the reported season so the
         // cards it no longer hosts stay locked instead of advertising it.
         const supportedSeasons =
-          live?.online === true && live.liveSeasonId ? [live.liveSeasonId] : provider.supportedSeasons
+          live?.online === true && live.liveSeasonId
+            ? provider.supportedSeasons.includes(live.liveSeasonId)
+              ? [live.liveSeasonId]
+              : []
+            : provider.supportedSeasons
         return { ...provider, supportedSeasons, live }
       }),
     [providerCatalog, providerLiveStatusWithDirectories],
@@ -678,6 +722,93 @@ export default function App() {
 
   const native = useMemo(() => hasNativeBridge(), [])
 
+  // The hub is a launcher-first surface. It keeps every real provider identity
+  // but folds aliases (era, era-official, era-season-1) into one card.
+  const hubInstalled = useMemo(() => {
+    const next: Record<string, boolean> = {}
+    for (const [providerId, detection] of Object.entries(launcherDetections)) {
+      if (detection.installed) next[providerId] = true
+    }
+    for (const [providerId, status] of Object.entries(runtimeStatuses)) {
+      if (status.installed) next[providerId] = true
+    }
+    return next
+  }, [launcherDetections, runtimeStatuses])
+  const launcherCards = useMemo(
+    () =>
+      buildLauncherCards(
+        seasonProviders,
+        builds,
+        hubInstalled,
+        launcherDetections,
+        runtimeProgress,
+      ),
+    [builds, hubInstalled, launcherDetections, runtimeProgress, seasonProviders],
+  )
+  const launcherProviderIds = useMemo(
+    () => Array.from(new Set(launcherCards.flatMap((launcher) => launcher.providerIds))),
+    [launcherCards],
+  )
+  const launcherProviderKey = launcherProviderIds.join('|')
+  const onlineLauncherCount = launcherCards.filter((launcher) => launcher.status === 'ONLINE').length
+  const hubImportGate = useMemo(() => {
+    if (!hubImportLauncher) return null
+    const provider =
+      providerCatalog.find(
+        (entry) => hubImportLauncher.providerIds.includes(entry.id) && entry.discordGate,
+      ) ??
+      providerCatalog.find((entry) => entry.id === hubImportLauncher.launcherProviderId)
+    return provider?.discordGate ?? null
+  }, [hubImportLauncher, providerCatalog])
+  const activeHubDownloads = Object.values(runtimeProgress).filter(
+    (progress) =>
+      progress.phase === 'downloading' ||
+      progress.phase === 'dlls' ||
+      progress.phase === 'installing',
+  ).length
+  const busyHubProviderIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const progress of Object.values(runtimeProgress)) {
+      if (
+        progress.phase === 'downloading' ||
+        progress.phase === 'dlls' ||
+        progress.phase === 'installing'
+      ) {
+        ids.add(progress.providerId)
+      }
+    }
+    for (const [providerId, busy] of Object.entries(launcherImportBusy)) {
+      if (busy) ids.add(providerId)
+    }
+    return ids
+  }, [launcherImportBusy, runtimeProgress])
+
+  // Detect existing launchers once as the hub loads. Detection is a read-only
+  // status probe; it never runs or installs anything. A provider whose detector
+  // is unavailable in the browser preview stays uninstalled instead of flashing
+  // a false "Installed" badge.
+  useEffect(() => {
+    if (!native) return
+    let cancelled = false
+    for (const providerId of launcherProviderIds) {
+      void detectProviderLauncher(providerId)
+        .then((detection) => {
+          if (cancelled || !detection) return
+          setLauncherDetections((prev) =>
+            prev[providerId] ? prev : { ...prev, [providerId]: detection },
+          )
+          setLauncherChecks((prev) => ({ ...prev, [providerId]: false }))
+        })
+        .catch(() => {
+          if (cancelled) return
+          setLauncherChecks((prev) => ({ ...prev, [providerId]: false }))
+        })
+    }
+    return () => {
+      cancelled = true
+    }
+  }, [launcherProviderKey, native])
+
   // profiles.json owns the global executable/builds root and the season folders
   // detected on disk. Load it once before the startup scan so already-installed
   // cards are Play-ready on the first render after boot.
@@ -706,19 +837,6 @@ export default function App() {
     if (applied.changed) {
       buildsRef.current = applied.builds
       setBuilds(applied.builds)
-    }
-    if (Object.keys(applied.installed).length > 0) {
-      setInstalled((prev) => {
-        let changed = false
-        const next = { ...prev }
-        for (const [id, ready] of Object.entries(applied.installed)) {
-          if (ready && next[id] !== true) {
-            next[id] = true
-            changed = true
-          }
-        }
-        return changed ? next : prev
-      })
     }
   }, [profiles, profilesLoaded])
 
@@ -792,15 +910,26 @@ export default function App() {
         const currentIds = (build.onlineProviders ?? (current ? [current] : [])).map((item) => item.id).join('|')
         const nextIds = (providers ?? (provider ? [provider] : [])).map((item) => item.id).join('|')
         const archived = entry?.archived === true
+        const onlineUnavailableMessage = entry?.onlineUnavailableMessage
+        const archiveInstallable = entry?.archiveInstallable === true
         if (
           (current?.id ?? null) === (provider?.id ?? null) &&
           currentIds === nextIds &&
-          (build.archived === true) === archived
+          (build.archived === true) === archived &&
+          (build.onlineUnavailableMessage ?? null) === (onlineUnavailableMessage ?? null) &&
+          (build.archiveInstallable === true) === archiveInstallable
         ) {
           return build
         }
         changed = true
-        return { ...build, onlineProvider: provider, onlineProviders: providers, archived }
+        return {
+          ...build,
+          onlineProvider: provider,
+          onlineProviders: providers,
+          onlineUnavailableMessage,
+          archiveInstallable,
+          archived,
+        }
       })
       return changed ? next : prev
     })
@@ -853,8 +982,8 @@ export default function App() {
     return seasons.size
   }, [seasonProviders])
   const readySeasonCount = useMemo(
-    () => Object.values(profiles.builds).filter((profile) => profile.isInstalled).length,
-    [profiles.builds],
+    () => builds.filter((build) => installed[build.id] === true).length,
+    [builds, installed],
   )
 
   const sourceSizes = useMemo(
@@ -1067,6 +1196,10 @@ export default function App() {
         candidates.push(provider)
       }
       const primary = candidates[0]
+      // A native backend (EZFN/Stellar) owns its exact build and signs in through
+      // its own client. Do not hand its Download button to a different project's
+      // launcher just because that alternate happens to ship an installer.
+      if (primary && primary.mode !== 'external' && primary.external !== true) return null
       if (primary && (primary.mode === 'external' || primary.external === true)) {
         // An unverified Discord primary has a verified alternate for the same
         // season (BlueOG -> Origins). Use the verified community's launcher so
@@ -1141,7 +1274,13 @@ export default function App() {
    */
   const downloadModeForBuild = useCallback(
     (build: Build): SeasonDownloadMode => {
-      if (installProviderForBuild(build)) return 'launcher'
+      const installProvider = installProviderForBuild(build)
+      if (installProvider) {
+        // A companion launcher installs and owns the build. A native global
+        // backend (EZFN/Stellar) has no companion executable: its download is
+        // the official archive, so Play must not re-enter a launcher route.
+        return installProvider.runtime || installProvider.launcher ? 'launcher' : 'archive'
+      }
       const providerIds = [
         build.onlineProvider?.id,
         ...(build.onlineProviders ?? []).map((provider) => provider.id),
@@ -1152,9 +1291,16 @@ export default function App() {
           return 'discord'
         }
       }
+      // Season 1 keeps its verified archive installable while Play stays
+      // offline. The archive is the only action; there is no provider/login
+      // route and no local server.
+      const key = artKeyFor(build.season) ?? build.id
+      if (build.archiveInstallable === true && seasonManifest[key]?.downloadUrl) {
+        return 'archive'
+      }
       return 'none'
     },
-    [installProviderForBuild, seasonProviders],
+    [installProviderForBuild, seasonManifest, seasonProviders],
   )
   const activeDownloadMode: SeasonDownloadMode = activeBuild
     ? downloadModeForBuild(activeBuild)
@@ -1167,6 +1313,9 @@ export default function App() {
   const activeCompanionProvider = useMemo(() => {
     const build = activeBuild
     if (!build) return null
+    // An archive-only offline season has no companion launcher or sign-in
+    // route, even if a saved profile still names the historical provider.
+    if (build.archiveInstallable === true) return null
     // A missing season is bound to the launcher that will install it, so the
     // card's Step 1 and the Download button describe the same launcher.
     if (!installed[build.id]) {
@@ -1401,12 +1550,27 @@ export default function App() {
         const withSizes: BuildManifest = {
           ...next,
           seasons: Object.fromEntries(
-            Object.entries(next.seasons).map(([key, source]) => [
-              key,
-              source.sizeBytes || source.sizeGB || !bundled.seasons[key]?.sizeBytes
-                ? source
-                : { ...source, sizeBytes: bundled.seasons[key].sizeBytes },
-            ]),
+            Object.entries(next.seasons).map(([key, source]) => {
+              const bundledSeason = bundled.seasons[key]
+              const withSize =
+                source.sizeBytes || source.sizeGB || !bundledSeason?.sizeBytes
+                  ? source
+                  : { ...source, sizeBytes: bundledSeason.sizeBytes }
+              return [
+                key,
+                {
+                  ...withSize,
+                  // A live feed cached before the offline-only season was added
+                  // must not erase the bundled archive flag or its explanation.
+                  ...(bundledSeason?.archiveInstallable === true
+                    ? { archiveInstallable: true }
+                    : {}),
+                  ...(!withSize.onlineUnavailableMessage && bundledSeason?.onlineUnavailableMessage
+                    ? { onlineUnavailableMessage: bundledSeason.onlineUnavailableMessage }
+                    : {}),
+                },
+              ]
+            }),
           ),
         }
         setManifest(withSizes)
@@ -1850,6 +2014,19 @@ export default function App() {
 
     const offExit = subscribeBuildExit((exit: BuildExitInfo) => {
       const { id } = exit
+      // A launcher-started game can outlive the card's exact build id (Omen's
+      // oAC client and a junctioned folder are two common mismatches). The
+      // provider id is stable, so use it to end that session instead of
+      // leaving the card on Running forever after the game window closes.
+      const launcherSession = externalLauncherRef.current
+      if (exit.companion && exit.providerId && launcherSession?.providerId === exit.providerId) {
+        setRunningId((current) => (current === launcherSession.buildId ? null : current))
+        setExternalLauncher(null)
+        setLaunchStage(null)
+        setPhase('idle')
+        setLaunchFailure(null)
+        return
+      }
       const wasLocalSession = localSessionRef.current === id
       if (wasLocalSession) localSessionRef.current = null
       setRunningId((current) => (current === id ? null : current))
@@ -1921,7 +2098,7 @@ export default function App() {
         setLaunchFailure({
           id: active.buildId,
           message:
-            'The community launcher closed before Fortnite started. Press Start to open it again.',
+            'The community launcher closed before Fortnite started. Press Play Season to open it again.',
         })
         return
       }
@@ -2038,6 +2215,7 @@ export default function App() {
     if (!native || !activeRuntimeProviderId) return
     let cancelled = false
     const check = () => {
+      setLauncherChecks((prev) => ({ ...prev, [activeRuntimeProviderId]: true }))
       void detectProviderLauncher(activeRuntimeProviderId)
         .then((status) => {
           if (cancelled) return
@@ -2049,6 +2227,10 @@ export default function App() {
           })
         })
         .catch(() => {})
+        .finally(() => {
+          if (cancelled) return
+          setLauncherChecks((prev) => ({ ...prev, [activeRuntimeProviderId]: false }))
+        })
     }
     check()
     const onFocus = () => check()
@@ -2249,9 +2431,11 @@ export default function App() {
         tone: 'success',
         title: `${result.label} ${result.version} installed`,
         description:
-          result.dlls && result.dlls.length > 0
-            ? `Required DLLs (${result.dlls.join(', ')}) are staged — Install Season is now unlocked.`
-            : 'The official launcher is ready — Install Season is now unlocked.',
+          activeBuild && !activeBuild.placeholder
+            ? 'The official launcher is ready — Play Season is now unlocked.'
+            : result.dlls && result.dlls.length > 0
+              ? `Required DLLs (${result.dlls.join(', ')}) are staged — Install Season is now unlocked.`
+              : 'The official launcher is ready — Install Season is now unlocked.',
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'The runtime install failed.'
@@ -2347,10 +2531,18 @@ export default function App() {
   )
 
   const rememberInstalledBuild = useCallback(
-    (build: Build, folder = build.path, launcherProviderId?: string) => {
+    (
+      build: Build,
+      folder = build.path,
+      launcherProviderId?: string,
+      clearLauncher = false,
+    ) => {
       if (!folder) return
       void saveProfilesState(
-        withInstalledBuild(profilesRef.current, build, folder, { launcherProviderId }),
+        withInstalledBuild(profilesRef.current, build, folder, {
+          launcherProviderId,
+          clearLauncher,
+        }),
       ).catch(() => {})
     },
     [saveProfilesState],
@@ -2868,7 +3060,13 @@ export default function App() {
         if (result.executable) {
           const executable = result.executable
           const parsed = buildFromPath(result.folder, build.id)
-          const launcherProviderId = options.providerId || build.launcherProviderId
+          // An archive-only season has no companion launcher. Do not persist a
+          // historical provider id from an older profile: it would reattach a
+          // dead launcher/login step after a fresh archive install.
+          const launcherProviderId = build.archiveInstallable
+            ? undefined
+            : options.providerId || build.launcherProviderId
+          const clearHistoricalLauncher = build.archiveInstallable === true
           const downloaded: Build = {
             ...build,
             executable,
@@ -2879,14 +3077,19 @@ export default function App() {
               (parsed.version !== 'unknown' ? parsed.version : build.version),
             season: parsed.season.known ? parsed.season : build.season,
             placeholder: false,
-            ...(launcherProviderId ? { launcherProviderId } : {}),
+            launcherProviderId: launcherProviderId || undefined,
           }
           setBuilds((prev) =>
             prev.map((item) =>
               item.id === build.id ? { ...downloaded, addedAt: item.addedAt } : item,
             ),
           )
-          rememberInstalledBuild(downloaded, result.folder, launcherProviderId)
+          rememberInstalledBuild(
+            downloaded,
+            result.folder,
+            launcherProviderId,
+            clearHistoricalLauncher,
+          )
           const companionNote = companionDownloadNote(result.companion)
           if (result.runtimeInstalled && options.providerId) {
             setRuntimeStatuses((prev) => ({
@@ -2916,12 +3119,16 @@ export default function App() {
               tone: 'success',
               title: options.launchAfter
                 ? `Updated to the live ${downloaded.version} build`
-                : 'Download complete',
+                : build.archiveInstallable
+                  ? 'Archive installed'
+                  : 'Download complete',
               description: options.launchAfter
                 ? `${build.season.label} now matches the live build — signing in and launching…`
-                : result.runtimeVersion
-                  ? `${build.season.label} and its official launcher ${result.runtimeVersion} are ready — press Play.`
-                  : `${build.season.label} is ready — press Play.`,
+                : build.archiveInstallable
+                  ? `${build.season.label} is installed. Online play stays unavailable until a live server is listed; there is no Play action for this archive.`
+                  : result.runtimeVersion
+                    ? `${build.season.label} and its official launcher ${result.runtimeVersion} are ready — press Play.`
+                    : `${build.season.label} is ready — press Play.`,
             })
             if (companionNote) {
               pushToast({
@@ -3396,13 +3603,17 @@ export default function App() {
         (provider.mode === 'external' || provider.external === true) &&
         !provider.runtime
       if (!isCommunityLauncher) return true
-      // The catalog carries generic launcher metadata for every Discord
-      // community, so metadata alone does not mean a launcher is on this PC.
-      // Check the imported record and the documented install locations first.
-      const status = await fetchCommunityLauncherStatus(provider.id)
-      if (status?.installed) return true
+      // The validated detector owns identity, not the raw imported record. A
+      // wrong .exe from an earlier import must not let Step 1 fast-path past
+      // the launcher-name check.
       const detected = await detectProviderLauncher(provider.id)
-      if (detected?.installed) return true
+      if (detected?.installed) {
+        // A launcher already installed at its documented path may have no
+        // VAULTED record yet. Adopt it now so Step 1 and Play use the same
+        // scanned executable.
+        await adoptProviderLauncher(provider.id).catch(() => false)
+        return true
+      }
       pushToast({
         tone: 'info',
         title: `Add ${provider.label} once`,
@@ -3417,16 +3628,418 @@ export default function App() {
         description: 'Windows Defender scans the launcher before VAULTED will use it.',
         ttlMs: 30_000,
       })
-      await importCommunityLauncherFile(provider.id, file)
-      pushToast({
-        tone: 'success',
-        title: `${provider.label} ready`,
-        description: `${build.season.label} will download in ${provider.label}.`,
-      })
+      const imported = await importCommunityLauncherFile(provider.id, file)
+      if (!imported?.ok) {
+        throw new Error(`${provider.label} could not be imported.`)
+      }
+      // An import is not Step 1 until the validated detector can identify the
+      // executable. This also rejects a wrong .exe selected from the picker.
+      const confirmed = await detectProviderLauncher(provider.id)
+      if (!confirmed?.installed) {
+        throw new Error(
+          `${provider.label} was imported but could not be verified. Select its launcher .exe and try again.`,
+        )
+      }
+      await adoptProviderLauncher(provider.id).catch(() => false)
       return true
     },
     [pushToast],
   )
+
+  // A pinned season route such as era-season-1 is still served by its
+  // project's official launcher runtime (era-official). Resolve that runtime so
+  // Step 1 can install the real launcher instead of asking for an arbitrary
+  // imported executable.
+  const launcherRuntimeProvider = useMemo(() => {
+    const provider = activeCompanionProvider
+    if (!provider) return null
+    if (provider.runtime) {
+      return { id: provider.id, label: provider.runtime.label || provider.label }
+    }
+    const base = provider.id.replace(/-season-\d+$/, '')
+    if (base === provider.id) return null
+    const official = seasonProviders.find(
+      (entry) => entry.id === `${base}-official` && Boolean(entry.runtime),
+    )
+    return official
+      ? { id: official.id, label: official.runtime?.label || official.label }
+      : null
+  }, [activeCompanionProvider, seasonProviders])
+
+  /**
+   * Step 1 for a community launcher: detect or import the launcher that owns
+   * this season. Runtime-backed providers use the official installer above;
+   * this path is for launchers distributed through their Discord.
+   */
+  const handleInstallLauncher = useCallback(async () => {
+    if (activeRuntime?.required) {
+      await handleInstallRuntime()
+      return
+    }
+    const provider = activeCompanionProvider
+    const build = activeBuild
+    if (!provider || !build || launcherImportBusy[provider.id] === true) return
+    setLauncherImportBusy((prev) => ({ ...prev, [provider.id]: true }))
+    setLauncherImportError((prev) => ({ ...prev, [provider.id]: null }))
+    try {
+      if (launcherRuntimeProvider) {
+        const result = await installProviderRuntime(launcherRuntimeProvider.id)
+        if (!result.installed) {
+          throw new Error(
+            `${result.label || launcherRuntimeProvider.label} installed but its executable could not be found.`,
+          )
+        }
+      } else {
+        const ready = await ensureSeasonLauncher(provider, build)
+        if (!ready) return
+      }
+      const detected = await detectProviderLauncher(provider.id)
+      if (!detected?.installed) {
+        throw new Error(
+          `${launcherRuntimeProvider?.label || provider.label || 'Launcher'} was installed but could not be detected. Select its launcher .exe and try again.`,
+        )
+      }
+      setLauncherDetections((prev) => ({ ...prev, [provider.id]: detected }))
+      pushToast({
+        tone: 'success',
+        title: `${launcherRuntimeProvider?.label || provider.label || 'Launcher'} installed`,
+        description:
+          !build.placeholder
+            ? 'Step 3 — Play Season next.'
+            : `Step 2 — install ${build.season.label} next.`,
+      })
+    } catch (error) {
+      const message =
+        error instanceof Error ? error.message : 'The launcher could not be installed.'
+      setLauncherImportError((prev) => ({ ...prev, [provider.id]: message }))
+      pushToast({ tone: 'error', title: 'Launcher install failed', description: message })
+    } finally {
+      setLauncherImportBusy((prev) => ({ ...prev, [provider.id]: false }))
+    }
+  }, [
+    activeBuild,
+    activeCompanionProvider,
+    activeRuntime,
+    ensureSeasonLauncher,
+    handleInstallRuntime,
+    launcherImportBusy,
+    launcherRuntimeProvider,
+    pushToast,
+  ])
+
+  /**
+   * Hub install path. Only official runtime metadata is allowed to start an
+   * installer download; Discord-distributed launchers use their community
+   * route instead of guessing at an executable. The native runtime keeps its
+   * own Defender scan and zero-local-server guard.
+   */
+  const handleHubInstall = useCallback(
+    async (launcher: HubLauncher) => {
+      const providerId = launcher.runtimeProviderId || launcher.providerIds[0]
+      const provider = providerCatalog.find((entry) =>
+        launcher.providerIds.includes(entry.id),
+      )
+      if (!providerId || (!launcher.runtime?.downloadUrl && !launcher.runtime?.versionUrl)) {
+        if (launcher.discordUrl) {
+          const opened = await window.arc?.openDiscordInvite?.(launcher.discordUrl)
+          if (opened?.opened) {
+            pushToast({
+              tone: 'info',
+              title: `${launcher.name} Discord opened`,
+              description: 'Join the community for its launcher download and setup help.',
+            })
+            return
+          }
+        }
+        pushToast({
+          tone: 'error',
+          title: 'No official installer for this launcher',
+          description: 'Use its verified Discord community to install it, then VAULTED will detect it.',
+        })
+        return
+      }
+      if (!native) {
+        pushToast({
+          tone: 'info',
+          title: 'Installer downloads need the desktop app',
+          description: 'Open VAULTED on Windows to scan and install this launcher safely.',
+        })
+        return
+      }
+      if (runtimeInstallRef.current) {
+        pushToast({
+          tone: 'info',
+          title: 'A launcher is already installing',
+          description: 'Let the current verified installer finish before starting another.',
+        })
+        return
+      }
+
+      runtimeInstallRef.current = providerId
+      setRuntimeProgress((prev) => ({
+        ...prev,
+        [providerId]: {
+          providerId,
+          label: launcher.runtime?.label || provider?.label || launcher.name,
+          phase: 'downloading',
+          percent: 0,
+          received: 0,
+          total: 0,
+          etaSeconds: null,
+          bytesPerSecond: null,
+        },
+      }))
+      setLauncherImportError((prev) => ({ ...prev, [providerId]: null }))
+      try {
+        const result = await installProviderRuntime(providerId)
+        if (!result?.installed) {
+          throw new Error(
+            result?.label
+              ? `${result.label} installed but its launcher could not be found.`
+              : `${launcher.name} installed but its launcher could not be found.`,
+          )
+        }
+        setRuntimeStatuses((prev) => ({
+          ...prev,
+          [providerId]: {
+            providerId,
+            required: true,
+            label: result.label || launcher.runtime?.label || launcher.name,
+            installed: true,
+          },
+        }))
+        const detection = await detectProviderLauncher(providerId).catch(() => null)
+        setLauncherDetections((prev) => ({
+          ...prev,
+          [providerId]: detection ?? {
+            providerId,
+            label: result.label || launcher.name,
+            installed: true,
+          },
+        }))
+        setRuntimeProgress((prev) => {
+          const next = { ...prev }
+          delete next[providerId]
+          return next
+        })
+        pushToast({
+          tone: 'success',
+          title: `${launcher.name} installed`,
+          description: 'Verified, scanned, and ready to open from your library.',
+        })
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : 'The launcher could not be installed.'
+        setRuntimeProgress((prev) => ({
+          ...prev,
+          [providerId]: {
+            providerId,
+            label: launcher.runtime?.label || launcher.name,
+            phase: 'error',
+            percent: null,
+            received: 0,
+            total: 0,
+            etaSeconds: null,
+            bytesPerSecond: null,
+            error: message,
+          },
+        }))
+        setLauncherImportError((prev) => ({ ...prev, [providerId]: message }))
+        pushToast({ tone: 'error', title: `${launcher.name} install failed`, description: message })
+      } finally {
+        runtimeInstallRef.current = null
+      }
+    },
+    [native, providerCatalog, pushToast],
+  )
+
+  const handleHubOpen = useCallback(
+    async (launcher: HubLauncher) => {
+      if (!window.arc?.openProviderLauncher) {
+        pushToast({
+          tone: 'error',
+          title: 'Open Launcher needs the desktop app',
+          description: 'Run VAULTED on Windows to launch your installed launchers.',
+        })
+        return
+      }
+      const providerId =
+        launcher.providerIds.find(
+          (id) => launcherDetections[id]?.installed || runtimeStatuses[id]?.installed,
+        ) ||
+        launcher.launcherProviderId ||
+        launcher.runtimeProviderId ||
+        launcher.primaryProviderId
+      try {
+        const result = await window.arc.openProviderLauncher(providerId, {
+          name: launcher.name,
+          signInOnly: true,
+        })
+        if (!result?.opened) {
+          throw new Error(result?.error || `${launcher.name} could not be opened.`)
+        }
+        pushToast({
+          tone: 'success',
+          title: `${launcher.name} opened`,
+          description: 'Your launcher is in front of you. VAULTED stays in the background.',
+        })
+      } catch (error) {
+        pushToast({
+          tone: 'error',
+          title: `${launcher.name} could not open`,
+          description:
+            error instanceof Error ? error.message : 'Try opening the launcher manually.',
+        })
+      }
+    },
+    [launcherDetections, pushToast, runtimeStatuses],
+  )
+
+  const handleHubImport = useCallback(
+    (launcher: HubLauncher) => {
+      if (!native) {
+        pushToast({
+          tone: 'info',
+          title: 'Launcher import needs the desktop app',
+          description: 'Open VAULTED on Windows to scan a launcher you downloaded from Discord.',
+        })
+        return
+      }
+      const provider = providerCatalog.find(
+        (entry) => launcher.providerIds.includes(entry.id) && entry.discordGate,
+      )
+      if (!provider?.discordGate) {
+        pushToast({
+          tone: 'info',
+          title: `${launcher.name} has no importable Discord launcher`,
+          description: 'Use its official installer or community route instead.',
+        })
+        return
+      }
+      setHubImportLauncher(launcher)
+    },
+    [native, providerCatalog, pushToast],
+  )
+
+  const handleHubImported = useCallback(
+    async (providerId: string) => {
+      const detection = await detectProviderLauncher(providerId).catch(() => null)
+      const label =
+        hubImportLauncher?.name ||
+        providerCatalog.find((entry) => entry.id === providerId)?.label ||
+        'Community launcher'
+      setLauncherDetections((prev) => ({
+        ...prev,
+        [providerId]: detection ?? {
+          providerId,
+          label,
+          installed: true,
+        },
+      }))
+    },
+    [hubImportLauncher, providerCatalog],
+  )
+
+  const handleHubDiscord = useCallback(
+    async (launcher: HubLauncher) => {
+      if (!launcher.discordUrl) {
+        pushToast({
+          tone: 'info',
+          title: `${launcher.name} has no verified Discord`,
+          description: 'This project uses its official launcher download instead.',
+        })
+        return
+      }
+      try {
+        const result = await window.arc?.openDiscordInvite?.(launcher.discordUrl)
+        if (!result?.opened) throw new Error('Discord did not open.')
+        pushToast({
+          tone: 'info',
+          title: `${launcher.name} Discord opened`,
+          description: 'Verified community invite. Download and setup help are there.',
+        })
+      } catch (error) {
+        pushToast({
+          tone: 'error',
+          title: 'Discord could not open',
+          description:
+            error instanceof Error ? error.message : 'Open the community invite manually.',
+        })
+      }
+    },
+    [pushToast],
+  )
+
+  // The card's explicit three-stage gate: launcher -> season -> play. It is
+  // null for native clients and Discord-only routes that have no launcher app.
+  const activeLauncherSetup = useMemo(() => {
+    const provider = activeCompanionProvider
+    if (!provider) return null
+    // Only a season with a real launcher descriptor gets the launcher gate.
+    // The catalog synthesizes a generic executable guess for every Discord
+    // community; only an explicit provider.json descriptor (or an official
+    // runtime/alias) means Step 1 is real. An archive/direct-launch community
+    // can install its exact build without one, so forcing it into a file picker
+    // would be a dead end.
+    const launcherBacked =
+      Boolean(provider.runtime) ||
+      provider.launcherDeclared === true ||
+      Boolean(launcherRuntimeProvider)
+    if (!launcherBacked) return null
+    const progress = activeCompanionProviderId
+      ? runtimeProgress[activeCompanionProviderId]
+      : undefined
+    const detection = activeCompanionProviderId
+      ? launcherDetections[activeCompanionProviderId]
+      : undefined
+    const installed =
+      activeRuntime?.installed === true ||
+      activeLauncher?.installed === true ||
+      detection?.installed === true
+    const busy =
+      (activeCompanionProviderId
+        ? launcherImportBusy[activeCompanionProviderId] === true
+        : false) ||
+      progress?.phase === 'downloading' ||
+      progress?.phase === 'dlls' ||
+      progress?.phase === 'installing'
+    const error =
+      progress?.phase === 'error'
+        ? progress.error || 'The launcher install failed.'
+        : activeCompanionProviderId
+          ? launcherImportError[activeCompanionProviderId] ?? null
+          : null
+    const checking =
+      native &&
+      Boolean(activeCompanionProviderId) &&
+      launcherChecks[activeCompanionProviderId!] !== false
+    return {
+      label:
+        launcherRuntimeProvider?.label ||
+        activeRuntime?.label ||
+        activeLauncher?.label ||
+        provider.label ||
+        'Launcher',
+      installed,
+      busy,
+      error,
+      checking,
+      discordUrl: provider.discordGate?.inviteUrl || null,
+      onInstall: () => void handleInstallLauncher(),
+    }
+  }, [
+    activeCompanionProvider,
+    activeCompanionProviderId,
+    activeLauncher,
+    activeRuntime,
+    handleInstallLauncher,
+    launcherDetections,
+    launcherRuntimeProvider,
+    launcherImportBusy,
+    launcherImportError,
+    launcherChecks,
+    runtimeProgress,
+  ])
 
   /**
    * The only entry point allowed to start a multi-gigabyte season install.
@@ -4247,7 +4860,7 @@ export default function App() {
               pushToast({
                 tone: 'info',
                 title: `${provider.label} launcher needed`,
-                description: `Install ${gate.label}'s launcher once, then press Start — VAULTED finds it and opens it for you.`,
+                description: `Install ${gate.label}'s launcher once, then press Play Season — VAULTED finds it and opens it for you.`,
               })
             }
             setLaunchFailure({ id: build.id, message })
@@ -5663,6 +6276,13 @@ export default function App() {
       return
     }
 
+    // Step 1 must finish before Play can touch the game or its launcher. A
+    // season installed without its launcher is still not playable.
+    if (activeLauncherSetup && !activeLauncherSetup.installed) {
+      activeLauncherSetup.onInstall()
+      return
+    }
+
     // Fast pre-launch health check: repair DLL/launcher/leftover damage, and
     // send a genuinely broken install to Auto-Fix instead of starting it.
     if (!(await preLaunchAutoFix(build))) return
@@ -5725,6 +6345,7 @@ export default function App() {
     activeBuild,
     activeCompanionProvider,
     activeDiscordGate,
+    activeLauncherSetup,
     activeRuntime,
     autoGlobalBackend,
     downloads,
@@ -5882,7 +6503,7 @@ export default function App() {
         pushToast({
           tone: 'info',
           title: `Download ${build.season.label} first`,
-          description: 'That lobby runs a build this PC has not downloaded yet — press Start to get it.',
+          description: 'That lobby runs a build this PC has not downloaded yet — press Play Season to get it.',
         })
         return
       }
@@ -6449,6 +7070,276 @@ export default function App() {
     }
   }, [session, account.username])
 
+  const hubContent = (
+    <div className="relative flex h-screen flex-col overflow-hidden bg-[#06070f] text-mist">
+      <div className="pointer-events-none fixed inset-0 -z-10 overflow-hidden" aria-hidden>
+        <div className="absolute -left-40 -top-48 h-[520px] w-[720px] rounded-full bg-violet-700/[0.13] blur-[150px]" />
+        <div className="absolute -right-32 top-24 h-[420px] w-[520px] rounded-full bg-fuchsia-600/[0.09] blur-[140px]" />
+        <div className="absolute bottom-[-14rem] left-1/3 h-[460px] w-[620px] rounded-full bg-cyan-500/[0.06] blur-[150px]" />
+        <div className="absolute inset-0 grain opacity-25" />
+        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,transparent_5%,#05060d_82%)]" />
+      </div>
+
+      <HubTitleBar version={APP_VERSION} onlineCount={onlineLauncherCount} />
+
+      <div className="flex min-h-0 flex-1 gap-3 px-3 pt-3">
+        <HubSidebar
+          view={view}
+          account={account}
+          signedIn={signedIn}
+          installedCount={launcherCards.filter((launcher) => launcher.installed).length}
+          downloadsCount={activeHubDownloads}
+          friendRequests={friendRequests}
+          onNavigate={setView}
+          onSignIn={() => setSignInOpen(true)}
+          onLogout={() => void handleLogout()}
+        />
+
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          {view === 'home' ? (
+            <HubHome
+              launchers={launcherCards}
+              onNavigate={setView}
+              onInstall={(launcher) => void handleHubInstall(launcher)}
+              onOpen={(launcher) => void handleHubOpen(launcher)}
+              onDiscord={(launcher) => void handleHubDiscord(launcher)}
+              onJoinCommunity={(launcher) => void handleHubDiscord(launcher)}
+              busyProviderIds={busyHubProviderIds}
+            />
+          ) : view === 'launchers' ? (
+            <HubLaunchersView
+              launchers={launcherCards}
+              busyProviderIds={busyHubProviderIds}
+              onInstall={(launcher) => void handleHubInstall(launcher)}
+              onOpen={(launcher) => void handleHubOpen(launcher)}
+              onDiscord={(launcher) => void handleHubDiscord(launcher)}
+            />
+          ) : view === 'downloads' ? (
+            <HubDownloadsView
+              launchers={launcherCards}
+              onNavigate={setView}
+              onOpen={(launcher) => void handleHubOpen(launcher)}
+              onDiscord={(launcher) => void handleHubDiscord(launcher)}
+              onRetry={(launcher) => void handleHubInstall(launcher)}
+              onImport={handleHubImport}
+            />
+          ) : view === 'library' ? (
+            <HubLibraryView
+              launchers={launcherCards}
+              onNavigate={setView}
+              onInstall={(launcher) => void handleHubInstall(launcher)}
+              onOpen={(launcher) => void handleHubOpen(launcher)}
+              onDiscord={(launcher) => void handleHubDiscord(launcher)}
+            />
+          ) : view === 'community' ? (
+            <HubCommunityView
+              launchers={launcherCards}
+              onDiscord={(launcher) => void handleHubDiscord(launcher)}
+              onNavigate={setView}
+              onOpen={(launcher) => void handleHubOpen(launcher)}
+            />
+          ) : view === 'settings' ? (
+            <div className="h-full min-h-0 overflow-y-auto pr-1">
+              <SettingsView
+                build={settingsBuild}
+                installed={activeBuild ? Boolean(installed[activeBuild.id]) : false}
+                onBack={() => setView('home')}
+                onBrowseFolder={handleBrowseFolder}
+                onScanBuilds={() => {
+                  const root = profiles.defaultBuildsRoot || buildsRoot || ''
+                  void scanExistingBuilds(root ? { rootOverride: root } : {})
+                }}
+                onLinkExistingFolder={() => void handleLinkExistingFolder()}
+                scanning={scanning}
+                onOpenLibrary={() => setView('library')}
+                accountName={account.username}
+                manifest={manifest}
+                sourcesStatus={sourcesStatus}
+                sourcesError={sourcesError}
+                onRefreshSources={() => void refreshSources()}
+                cloudSourceUrl={cloudSettings.cloudSourceUrl}
+                cloudInstallDir={cloudSettings.defaultInstallDir}
+                cloudStatus={cloudStatus}
+                cloudError={cloudError}
+                cloudMode={cloudMode}
+                cloudSyncCount={cloudCount}
+                downloadsRoot={buildsRoot}
+                onConnectCloud={handleConnectCloud}
+                onResetCloud={handleResetCloud}
+                onPickInstallDir={handlePickCloudInstallDir}
+                defaultBuildsRoot={profiles.defaultBuildsRoot || buildsRoot || ''}
+                detectedBuildCount={readySeasonCount}
+                onPickDefaultBuildsRoot={handlePickDefaultBuildsRoot}
+                appVersion={APP_VERSION}
+                launcherScan={launcherScan}
+                launcherScanBusy={launcherScanBusy}
+                onVerifyLaunchers={() => void verifyLaunchers()}
+              />
+            </div>
+          ) : view === 'autofix' ? (
+            <div className="h-full min-h-0 overflow-y-auto pr-1">
+              <AutoFixView
+                builds={builds.filter(
+                  (build) => installed[build.id] && !build.archived && isManagedBuild(build),
+                )}
+                entries={autoFixEntries}
+                scanning={autoFixScanning}
+                scanLabel={autoFixScanLabel}
+                fixingAll={autoFixFixingAll}
+                onBack={() => setView('home')}
+                onScanAll={() => void scanAllAutoFix()}
+                onFixAll={() => void fixAllAutoFix()}
+                onFix={(build) => void fixAutoFixSeason(build)}
+              />
+            </div>
+          ) : view === 'friends' && providerOnly ? (
+            <section className="m-auto w-full max-w-xl rounded-3xl border border-amber-400/20 bg-[#0b0d18]/85 p-8 text-center shadow-2xl shadow-black/40">
+              <p className="text-[10px] font-bold uppercase tracking-[0.2em] text-amber-300">Online account</p>
+              <h2 className="mt-3 font-display text-2xl font-semibold tracking-tight text-white">
+                Friends and relay stay gated.
+              </h2>
+              <p className="mx-auto mt-3 max-w-md text-[12.5px] leading-relaxed text-fog">
+                You are signed in and global online play is ready. Friends and the VAULTED relay need a VAULTED
+                account; VAULTED will not ask for a separate username or password here.
+              </p>
+              <button
+                type="button"
+                onClick={() => setView('home')}
+                className="mt-6 rounded-xl border border-white/10 bg-white/[0.04] px-4 py-2.5 text-[12px] font-semibold text-mist transition-colors hover:bg-white/[0.08]"
+              >
+                Back to the hub
+              </button>
+            </section>
+          ) : view === 'friends' ? (
+            <div className="h-full min-h-0 overflow-y-auto pr-1">
+              <FriendsView
+                username={account.username}
+                onBack={() => setView('home')}
+                onSummary={(summary) => setFriendRequests(summary?.incoming.length ?? 0)}
+                onJoin={handleJoinFriend}
+              />
+            </div>
+          ) : view === 'shop' ? (
+            <div className="h-full min-h-0 overflow-y-auto pr-1">
+              <ItemShopView
+                shop={shop.shop}
+                catalogCount={shop.catalogCount}
+                vbucks={shop.vbucks}
+                owned={shop.owned}
+                equipped={shop.equipped}
+                progress={shop.progress}
+                challengeBuild={shop.challengeBuild}
+                builds={builds}
+                installed={installed}
+                onChallengeBuild={shop.sets.challengeBuild}
+                onClaim={shop.sets.claimTask}
+                onPurchase={shop.sets.purchase}
+                onEquip={shop.sets.equip}
+                onPlayBuild={handlePlayChallengeBuild}
+                pushToast={pushToast}
+              />
+            </div>
+          ) : null}
+        </main>
+      </div>
+
+      <footer className="flex h-8 shrink-0 items-center justify-between pl-[232px] pr-4 text-[8.5px] text-fog/35 2xl:pl-[240px] sm:pr-6">
+        <p className="flex items-center gap-2">
+          <span className="font-display font-bold italic tracking-[0.08em] text-fog/55">VAULTED</span>
+          <span className="text-fog/20">v{APP_VERSION}</span>
+          <span className="hidden text-fog/20 sm:inline">·</span>
+          <span className="hidden sm:inline">Season art © Epic Games</span>
+        </p>
+        <div className="flex items-center gap-3">
+          <button type="button" onClick={() => setView('launchers')} className="hover:text-mist">
+            Launchers
+          </button>
+          <button type="button" onClick={() => setView('community')} className="hover:text-mist">
+            Community
+          </button>
+          <button type="button" onClick={() => setView('settings')} className="hover:text-mist">
+            Support
+          </button>
+          <span className="flex items-center gap-1 text-emerald-300/60">
+            <ShieldCheck className="h-3 w-3" /> Safety online
+          </span>
+        </div>
+      </footer>
+
+      {hubImportLauncher && hubImportGate && (
+        <div
+          className="fixed inset-0 z-50 grid place-items-center bg-black/70 p-6 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Import ${hubImportLauncher.name}`}
+          onClick={() => setHubImportLauncher(null)}
+        >
+          <div
+            className="max-h-[82vh] w-full max-w-[560px] overflow-y-auto rounded-3xl border border-white/[0.09] bg-[#0c0f1c] p-5 shadow-2xl shadow-black/80"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-4">
+              <div>
+                <p className="text-[8px] font-bold uppercase tracking-[0.2em] text-violet-200/60">
+                  Verified community launcher
+                </p>
+                <h2 className="mt-1 font-display text-xl font-bold text-white">
+                  Import {hubImportLauncher.name}
+                </h2>
+                <p className="mt-1 text-[10.5px] leading-relaxed text-fog/55">
+                  Select the file downloaded from its Discord. Nothing installs until the safety scan
+                  and Defender pass finish.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setHubImportLauncher(null)}
+                className="rounded-lg border border-white/10 bg-white/[0.04] px-2 py-1 text-[10px] font-semibold text-fog/70 hover:text-white"
+              >
+                Close
+              </button>
+            </div>
+            <CommunityLauncherPanel
+              gate={hubImportGate}
+              verified={hubImportGate.communityVerified === true}
+              context="hub"
+              onImported={(providerId) => void handleHubImported(providerId)}
+              onDone={() => setHubImportLauncher(null)}
+            />
+          </div>
+        </div>
+      )}
+
+      <SignInModal
+        open={signInOpen}
+        onClose={() => setSignInOpen(false)}
+        onAuthenticated={handleSignInAuthenticated}
+      />
+      <ConnectAccountModal
+        open={Boolean(accountPrompt)}
+        busy={accountBusy}
+        error={accountError}
+        onClose={handleAccountCancel}
+        onContinue={() => void handleAccountContinue()}
+      />
+      <LauncherSignInModal
+        open={Boolean(launcherSignIn)}
+        seasonLabel={launcherSignIn?.seasonLabel ?? ''}
+        launcherLabel={launcherSignIn?.label ?? 'launcher'}
+        verifiable={launcherSignIn?.verifiable === true}
+        signedIn={launcherSignIn?.signedIn ?? null}
+        busy={launcherSignInBusy}
+        opened={launcherSignInOpened}
+        error={launcherSignInError}
+        onOpen={() => void openLauncherForSignIn()}
+        onClose={closeLauncherSignIn}
+      />
+      <ToastStack toasts={toasts} onDismiss={dismissToast} />
+    </div>
+  )
+
+  if ((view as string) !== 'legacy') return hubContent
+
   return (
     <div className="relative h-screen overflow-hidden">
       {/* full-width drag handle: the frameless window can be moved from anywhere along the top */}
@@ -6622,6 +7513,7 @@ export default function App() {
                 onSignIn={() => setSignInOpen(true)}
                 runtime={activeRuntime}
                 onInstallRuntime={() => void handleInstallRuntime()}
+                launcherSetup={activeLauncherSetup}
                 onInstallSeason={handleInstallSeason}
                 launcherSignInRequired={launcherSignInRequired}
                 launcherSigningIn={launcherSigningIn}

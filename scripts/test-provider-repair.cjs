@@ -32,11 +32,11 @@ const localProviderIds = ['reboot', 'era', 'ezfn', 'ezfn-hybrid']
 // their own launchers/communities and deliberately have no redirect DLL.
 const globalProviderIds = ['stellar']
 const externalProviderIds = [
-  'eon', 'hydro', 'interloop', 'crystal', 'arc', 'retrac-official',
-  'slurp', 'ambient', 'reef', 'legacy-mp', 'horizon', 'sunset', 'blue-og', 'glow',
-  'rewind-official', 'origins-official', 'omen-official', 'vynx-official',
+  'eon', 'hydro', 'interloop', 'arc', 'retrac-official',
+  'slurp', 'reef', 'legacy-mp', 'horizon', 'sunset',
+  'rewind-official', 'omen-official', 'vynx-official',
   'chapter-og', 'evo', 'venom', 'vex-official', 'era-season-1',
-  'reboot-official', 'neo', 'era-official', 'hestia-official',
+  'reboot-official', 'neo', 'era-official', 'hestia-official', 'eclipse-official',
 ]
 const dllProviderIds = [...localProviderIds, ...globalProviderIds]
 const bannedProviderIds = new Set(['reboot', 'reboot-official', 'echo'])

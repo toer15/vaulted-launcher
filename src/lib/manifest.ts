@@ -36,6 +36,10 @@ export interface SeasonManifestEntry {
   onlineProvider?: OnlineProviderConfig
   /** every provider that can host this season, primary first */
   onlineProviders?: OnlineProviderConfig[]
+  /** season-specific explanation when no live online route is available */
+  onlineUnavailableMessage?: string
+  /** installable archive remains available while Play stays offline */
+  archiveInstallable?: boolean
   /** kept as an archive; Play is disabled for this card */
   archived?: boolean
 }
@@ -131,6 +135,10 @@ export function buildSeasonManifest(
         : runtimeProfileFor(chapter, buildVersion)
     // Never let a stale or remote manifest reintroduce a banned launcher.
     const onlineProviders = providerList(source.onlineProvider, source.onlineProviders)
+    const onlineUnavailableMessage =
+      typeof source.onlineUnavailableMessage === 'string' && source.onlineUnavailableMessage.trim()
+        ? source.onlineUnavailableMessage.trim().slice(0, 500)
+        : undefined
 
     result[key] = {
       id,
@@ -149,6 +157,8 @@ export function buildSeasonManifest(
       servers: Array.isArray(source.servers) ? source.servers : undefined,
       onlineProvider: onlineProviders?.[0],
       onlineProviders,
+      onlineUnavailableMessage,
+      archiveInstallable: source.archiveInstallable === true,
       archived: source.archived === true,
     }
   }

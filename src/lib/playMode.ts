@@ -28,7 +28,7 @@ export const ONLINE_UNAVAILABLE_MESSAGE =
  */
 export function communityHostedMessage(label?: string | null): string {
   const host = String(label || '').trim() || 'the Discord community'
-  return `Hosted by ${host} (Discord community) — Start opens its launcher, hands it this downloaded build and hides it while Fortnite plays`
+  return `Hosted by ${host} (Discord community) — Play Season opens its launcher, hands it this downloaded build and hides it while Fortnite plays`
 }
 
 /**

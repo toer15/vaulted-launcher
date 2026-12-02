@@ -645,9 +645,11 @@ function catalogData() {
     // A Discord-only community ships no launcher application for VAULTED to
     // open; its seasons are played on live public servers. Play for these is a
     // VAULTED direct launch that joins one of those servers, never a handoff to
-    // a launcher that does not exist.
+    // a launcher that does not exist. An explicit catalog flag wins: Omen is a
+    // direct-launch route whose launcher metadata exists for detection only.
     const directLaunch =
-      mode === 'external' && launchKind === 'discord' && !runtimeMetadata && !declaredLauncher
+      entry.directLaunch === true ||
+      (mode === 'external' && launchKind === 'discord' && !runtimeMetadata && !declaredLauncher)
 
     providers.push({
       id,
@@ -663,6 +665,7 @@ function catalogData() {
         : undefined,
       runtime: runtimeMetadata,
       launcher: launcherMetadata,
+      launcherDeclared: Boolean(declaredLauncher),
       directLaunch,
       mode,
       external: mode === 'external' || entry.external === true,
@@ -737,9 +740,17 @@ function providerCatalog() {
       ? {
           required: true,
           label: entry.runtime.label,
+          // Public installer metadata is what lets the hub decide between a
+          // direct download and a Discord route before the player clicks.
+          kind: entry.runtime.kind,
+          version: entry.runtime.version,
+          downloadUrl: entry.runtime.downloadUrl,
+          versionUrl: entry.runtime.versionUrl,
+          installerName: entry.runtime.installerName,
         }
       : undefined,
     launcher: entry.launcher,
+    launcherDeclared: entry.launcherDeclared === true,
     directLaunch: entry.directLaunch === true,
     launchKind: entry.launchKind,
     launchUrl: entry.launchUrl,

@@ -2,7 +2,12 @@ import { Fragment } from 'react'
 import { Check, FolderOpen, FolderPlus, HardDrive, MessageCircle, Trash2 } from 'lucide-react'
 import { artKeyFor, seasonImageFor } from '../lib/art'
 import { cx } from '../lib/cx'
-import { formatDownloadSize, formatEtaMinutes } from '../lib/downloadSize'
+import {
+  formatDownloadSize,
+  formatEtaMinutes,
+  formatSpeed,
+  formatTransferProgress,
+} from '../lib/downloadSize'
 import {
   DEFAULT_PLAY_MODE,
   ONLINE_UNAVAILABLE_MESSAGE,
@@ -88,9 +93,22 @@ export function BuildList({
             : null
         const downloadEta =
           download?.phase === 'downloading' ? formatEtaMinutes(download.etaSeconds) : null
+        const downloadSpeed =
+          download?.phase === 'downloading' ? formatSpeed(download.speedBytesPerSecond) : null
+        const downloadBytes =
+          download?.phase === 'downloading'
+            ? formatTransferProgress(download.received, download.total)
+            : null
+        const downloadDetail = [downloadBytes, downloadSpeed, downloadEta]
+          .filter(Boolean)
+          .join(' · ')
         const downloadLabel = download
           ? download.phase === 'downloading'
-            ? [`Downloading${downloadPercent !== null ? ` ${downloadPercent}%` : ''}`, downloadEta]
+            ? [
+                `Downloading${downloadPercent !== null ? ` ${downloadPercent}%` : ''}`,
+                downloadSpeed,
+                downloadEta,
+              ]
                 .filter(Boolean)
                 .join(' · ')
             : download.phase === 'paused'
@@ -116,12 +134,13 @@ export function BuildList({
           !isLive && playMode.availability === 'global' && playMode.globalOffline !== true
         const isUnavailable = onlineIsUnavailable(playMode)
         const onlineStatus = seasonStatusLabel(playMode)
+        const unavailableMessage = build.onlineUnavailableMessage || ONLINE_UNAVAILABLE_MESSAGE
         const chapterChanged = index === 0 || builds[index - 1].season.chapter !== build.season.chapter
         const hasSource = Boolean(sourceKey && sourceKeys?.has(sourceKey))
         const sizeLabel = sourceKey && sourceSizes?.[sourceKey] ? formatDownloadSize(sourceSizes[sourceKey]) : null
         const installedNow = installed?.[build.id] === true
         const diskSize = build.path ? diskSizes?.[build.path] : undefined
-        const playModeTitle = onlineStatus
+        const playModeTitle = isUnavailable ? unavailableMessage : onlineStatus
         const discordGate = (build.discordGates ?? [])[0]
 
         return (
@@ -265,7 +284,7 @@ export function BuildList({
                         'min-w-0 truncate font-mono text-[11px] 2xl:text-[12px] 3xl:text-[13px]',
                         downloadLabel ? 'font-semibold text-amber-200' : 'text-fog',
                       )}
-                      title={downloadLabel || build.path || 'Not downloaded'}
+                      title={downloadDetail || downloadLabel || build.path || 'Not downloaded'}
                     >
                       {downloadLabel ?? (installed?.[build.id] ? 'Installed' : 'Not downloaded')}
                       {!downloadLabel && !build.onlineProvider && !installed?.[build.id] && hasSource && ` · ${sizeLabel ?? 'size unavailable'}`}
@@ -285,12 +304,12 @@ export function BuildList({
                       title={
                         playMode.communityRouteLocked && playMode.communityRouteLabel
                           ? communityLockedMessage(playMode.communityRouteLabel)
-                          : ONLINE_UNAVAILABLE_MESSAGE
+                          : unavailableMessage
                       }
                     >
                       {playMode.communityRouteLocked && playMode.communityRouteLabel
                         ? communityLockedMessage(playMode.communityRouteLabel)
-                        : ONLINE_UNAVAILABLE_MESSAGE}
+                        : unavailableMessage}
                     </span>
                   )}
                   {installedNow && build.path && (

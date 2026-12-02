@@ -121,6 +121,8 @@ export interface GlobalBackend extends OnlineProviderConfig {
   }
   /** installed companion launcher detection for Discord-only communities */
   launcher?: ProviderLauncherConfig
+  /** provider.json declares a real launcher, not the generic Discord guess */
+  launcherDeclared?: boolean
   /** official launcher, or a Discord community for projects without a site */
   launchKind?: 'official' | 'discord'
   /** official launcher, download page, or Discord invite opened when external */
@@ -198,6 +200,10 @@ export interface Build {
   onlineProvider?: OnlineProviderConfig
   /** every provider that can host this season; primary is onlineProvider */
   onlineProviders?: OnlineProviderConfig[]
+  /** season-specific explanation when no live online route is available */
+  onlineUnavailableMessage?: string
+  /** installable archive remains available while Play stays offline */
+  archiveInstallable?: boolean
   /** Discord-gated communities mapped to this season */
   discordGates?: DiscordGate[]
   /** historical build kept for archive use; Play must stay disabled */
@@ -232,7 +238,7 @@ export type BuildState = 'missing' | 'downloading' | 'paused' | 'ready' | 'launc
  * launcher, `discord` opens its community download, and `none` means the player
  * has to add a build folder they obtained elsewhere.
  */
-export type SeasonDownloadMode = 'launcher' | 'discord' | 'none'
+export type SeasonDownloadMode = 'launcher' | 'discord' | 'archive' | 'none'
 
 export interface DownloadState {
   /** null while the server hasn't reported a content-length */
@@ -442,6 +448,10 @@ export interface AutoFixProgress {
 
 export interface BuildExitInfo {
   id: string
+  /** set when a community launcher owned this session */
+  providerId?: string
+  /** true for a launcher-started companion session, false for a direct start */
+  companion?: boolean
   code: number | null
   signal: string | null
   durationMs: number

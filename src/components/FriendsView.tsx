@@ -363,7 +363,7 @@ export function FriendsView({ username, onBack, onSummary, onJoin }: FriendsView
             <ul className="mt-2 divide-y divide-line/60">
               {lobbies.length === 0 && (
                 <li className="py-3 text-[12px] text-fog">
-                  No open lobbies right now. Start a build and your lobby appears here for everyone.
+                  No open lobbies right now. Play a build and your lobby appears here for everyone.
                 </li>
               )}
               {lobbies.map((lobby) => (

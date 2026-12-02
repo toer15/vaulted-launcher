@@ -2,8 +2,8 @@
   "name": "vaulted-launcher",
   "productName": "VAULTED Launcher",
   "private": true,
-  "version": "1.0.288",
-  "description": "VAULTED — Fortnite build launcher",
+  "version": "1.0.319",
+  "description": "VAULTED — The Fortnite Launcher Hub",
   "author": "VAULTED",
   "type": "module",
   "main": "electron/main.cjs",
@@ -23,6 +23,7 @@
     "test:provider-verification": "node scripts/test-provider-verification.cjs",
     "test:msi-install": "node scripts/test-msi-install.cjs",
     "test:range-download": "node scripts/test-range-download.cjs",
+    "test:download-stats": "node scripts/test-download-stats.cjs",
     "test:cleanup": "node scripts/test-cleanup.cjs",
     "test:auto-fix": "node scripts/test-auto-fix.cjs",
     "test:packaged-dlls": "node scripts/test-packaged-runtime-dlls.cjs",
@@ -39,7 +40,7 @@
     "dist": "npm run version:bump && npm run build && npm run test:range-download && npm run test:cleanup && npm run test:auto-fix && npm run test:redirect-runtime && npm run test:discord-gates && npm run test:bot-fill && npm run test:provider-repair && npm run test:provider-launch && npm run test:provider-verification && npm run test:msi-install && npm run check:runtime && npm run check:providers && electron-builder --win nsis --publish never && npm run check:runtime:packaged && npm run check:providers:packaged && npm run test:packaged-dlls",
     "audit:seasons": "node scripts/audit-seasons.cjs",
     "test:community-launcher": "node scripts/test-community-launcher.cjs",
-    "test:regression": "node scripts/test-season-regressions.cjs && node scripts/test-community-launcher.cjs"
+    "test:regression": "node scripts/test-season-regressions.cjs && node scripts/test-community-launcher.cjs && node scripts/test-download-stats.cjs"
   },
   "dependencies": {
     "electron-updater": "^6.8.11",

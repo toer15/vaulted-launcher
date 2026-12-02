@@ -1,6 +1,6 @@
 {
-  "_format": "Every season card is self-contained. id/title/chapter/season identify it; buildVersion and sizeGB drive the labels; downloadUrl is the one-click archive; runtimeProfile picks the bundled runtime; defaultInstallDir resolves to {AppDefaultBuildsDir}\\{id}. Legacy url/version/sizeBytes are kept for older launchers.",
-  "updatedAt": "2026-11-16T13:37:27.706Z",
+  "_format": "Every season card is self-contained. id/title/chapter/season identify it; buildVersion and sizeGB drive the labels; downloadUrl is the one-click archive; providerBuild identifies the live build Era verifies and repairs to; runtimeProfile picks the bundled runtime; defaultInstallDir resolves to {AppDefaultBuildsDir}\\{id}. Legacy url/version/sizeBytes are kept for older launchers.",
+  "updatedAt": "2026-11-26T23:29:33.361Z",
   "seasons": {
     "ch1-s1": {
       "id": "ch1-s1",
@@ -14,17 +14,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s1",
       "url": "https://archive.org/download/fn-v1-archive/builds%2F1.10-Cert-CL-3790078.7z",
       "version": "1.10",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 6591289197
+      "sizeBytes": 6591289197,
+      "onlineUnavailableMessage": "No live Chapter 1 Season 1 server is listed. Project Era has moved to Season 6 and no longer serves the 1.10 build, so Play stays offline until a populated 1.10 server is available.",
+      "archiveInstallable": true
     },
     "ch1-s2": {
       "id": "ch1-s2",
@@ -32,23 +24,25 @@
       "chapter": 1,
       "season": 2,
       "buildVersion": "1.11",
-      "sizeGB": 6.98,
+      "sizeGB": 20.3,
       "downloadUrl": "https://archive.org/download/fn-v2-archive/builds%2F1.11-Cert-CL-3807424.7z",
       "runtimeProfile": "legacy",
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s2",
       "url": "https://archive.org/download/fn-v2-archive/builds%2F1.11-Cert-CL-3807424.7z",
       "version": "1.11",
-      "servers": [
+      "sizeBytes": 20263172335,
+      "onlineProvider": {
+        "id": "hestia-official",
+        "name": "Project Hestia",
+        "label": "Hestia"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "hestia-official",
+          "name": "Project Hestia",
+          "label": "Hestia"
         }
-      ],
-      "sizeBytes": 6976364737
+      ]
     },
     "ch1-s3": {
       "id": "ch1-s3",
@@ -63,94 +57,92 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s3",
       "url": "https://cdn.omen.mp/archives/++Fortnite+Release-3.6-CL-4019403.zip",
       "version": "3.6",
-      "servers": [
+      "sizeBytes": 7899794896,
+      "onlineProvider": {
+        "id": "omen-official",
+        "name": "Project Omen",
+        "label": "Omen"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "omen-official",
+          "name": "Project Omen",
+          "label": "Omen"
         }
-      ],
-      "sizeBytes": 7899794896
+      ]
     },
     "ch1-s4": {
       "id": "ch1-s4",
       "title": "Chapter 1 Season 4",
       "chapter": 1,
       "season": 4,
-      "buildVersion": "4.10",
-      "sizeGB": 11.43,
-      "downloadUrl": "https://archive.org/download/Fortnite-4.10-CL-4053532.zip/4.10-CL-4053532.zip",
+      "buildVersion": "4.5",
+      "sizeGB": 8.53,
+      "downloadUrl": "https://archive.org/download/fn-v4-archive/builds/4.5-CL-4159770.7z",
       "runtimeProfile": "legacy",
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s4",
-      "url": "https://archive.org/download/Fortnite-4.10-CL-4053532.zip/4.10-CL-4053532.zip",
-      "version": "4.10",
-      "servers": [
+      "url": "https://archive.org/download/fn-v4-archive/builds/4.5-CL-4159770.7z",
+      "version": "4.5",
+      "sizeBytes": 8531667311,
+      "onlineProvider": {
+        "id": "arc",
+        "name": "ARC",
+        "label": "ARC"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "arc",
+          "name": "ARC",
+          "label": "ARC"
         }
-      ],
-      "sizeBytes": 11427640644
+      ]
     },
     "ch1-s5": {
       "id": "ch1-s5",
       "title": "Chapter 1 Season 5",
       "chapter": 1,
       "season": 5,
-      "buildVersion": "5.41",
-      "sizeGB": 13.28,
-      "downloadUrl": "https://archive.org/download/Fortnite-5.41-CL-4363240.zip/5.41-CL-4363240.zip",
+      "buildVersion": "5.10",
+      "sizeGB": 9.39,
+      "downloadUrl": "https://archive.org/download/fn-v5-archive/5.10-CL-4240749.7z",
       "runtimeProfile": "legacy",
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s5",
-      "url": "https://archive.org/download/Fortnite-5.41-CL-4363240.zip/5.41-CL-4363240.zip",
-      "version": "5.41",
-      "servers": [
+      "url": "https://archive.org/download/fn-v5-archive/5.10-CL-4240749.7z",
+      "version": "5.10",
+      "sizeBytes": 9389736609,
+      "onlineProvider": {
+        "id": "sunset",
+        "name": "SunSet Studios",
+        "label": "SunSet"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "sunset",
+          "name": "SunSet Studios",
+          "label": "SunSet"
         }
-      ],
-      "sizeBytes": 13283153744
+      ]
     },
     "ch1-s6": {
       "id": "ch1-s6",
       "title": "Chapter 1 Season 6",
       "chapter": 1,
       "season": 6,
-      "buildVersion": "6.31",
-      "sizeGB": 14.72,
-      "downloadUrl": "https://archive.org/download/Fortnite-6.31-CL-4573279.rar/6.31-CL-4573279.rar",
+      "buildVersion": "6.21",
+      "sizeGB": 10.83,
+      "downloadUrl": "https://archive.org/download/fortnite_6.21/6.21.rar",
+      "fallbackDownloadUrl": "https://ia800803.us.archive.org/20/items/fortnite_6.21/6.21.rar",
       "runtimeProfile": "legacy",
-      "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s6",
-      "url": "https://archive.org/download/Fortnite-6.31-CL-4573279.rar/6.31-CL-4573279.rar",
-      "version": "6.31",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 14723153985,
       "onlineProvider": {
-        "id": "era",
+        "id": "era-official",
         "name": "Project Era",
         "label": "Era"
-      }
+      },
+      "onlineProviders": [],
+      "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s6",
+      "url": "https://archive.org/download/fortnite_6.21/6.21.rar",
+      "version": "6.21",
+      "sizeBytes": 10830177578
     },
     "ch1-s7": {
       "id": "ch1-s7",
@@ -164,41 +156,35 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s7",
       "url": "https://archive.org/download/fn-v7-archive/builds%2F7.40-CL-5046157.7z",
       "version": "7.40",
-      "servers": [
+      "sizeBytes": 15211195887,
+      "onlineProvider": {
+        "id": "vex-official",
+        "name": "Project VEX",
+        "label": "VEX"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "vex-official",
+          "name": "Project VEX",
+          "label": "VEX"
         }
-      ],
-      "sizeBytes": 15211195887
+      ]
     },
     "ch1-s8": {
       "id": "ch1-s8",
       "title": "Chapter 1 Season 8",
       "chapter": 1,
       "season": 8,
-      "buildVersion": "8.40",
-      "sizeGB": 23.09,
-      "downloadUrl": "https://archive.org/download/Fortnite-8.40-CL-6005771.zip/8.40-CL-6005771.zip",
+      "buildVersion": "8.51",
+      "sizeGB": 23.71,
+      "downloadUrl": "https://archive.org/download/fortnite-release-8.51-cl-6165369/%2B%2BFortnite%2BRelease-8.51-CL-6165369.zip",
       "runtimeProfile": "legacy",
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s8",
-      "url": "https://archive.org/download/Fortnite-8.40-CL-6005771.zip/8.40-CL-6005771.zip",
-      "version": "8.40",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 23087753024
+      "url": "https://archive.org/download/fortnite-release-8.51-cl-6165369/%2B%2BFortnite%2BRelease-8.51-CL-6165369.zip",
+      "version": "8.51",
+      "sizeBytes": 23706379837,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "Project Era currently hosts Chapter 1 Season 6; no live Chapter 1 Season 8 server is listed. Install the offline archive or locate an existing build."
     },
     "ch1-s9": {
       "id": "ch1-s9",
@@ -212,17 +198,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s9",
       "url": "https://archive.org/download/fn-v9-archive/builds%2F9.00-CL-6337466.7z",
       "version": "9.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 18553831172
+      "sizeBytes": 18553831172,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "Project Era currently hosts Chapter 1 Season 6; no live Chapter 1 Season 9 server is listed. Install the offline archive or locate an existing build."
     },
     "ch1-s10": {
       "id": "ch1-s10",
@@ -233,19 +211,21 @@
       "sizeGB": 26.56,
       "downloadUrl": "https://archive.org/download/Fortnite-10.40-CL-9380822.rar/10.40-CL-9380822.rar",
       "runtimeProfile": "legacy",
+      "onlineProvider": {
+        "id": "neo",
+        "name": "Project Neo",
+        "label": "Neo"
+      },
+      "onlineProviders": [
+        {
+          "id": "neo",
+          "name": "Project Neo",
+          "label": "Neo"
+        }
+      ],
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch1-s10",
       "url": "https://archive.org/download/Fortnite-10.40-CL-9380822.rar/10.40-CL-9380822.rar",
       "version": "10.40",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 26556266920
     },
     "ch2-s1": {
@@ -253,24 +233,41 @@
       "title": "Chapter 2 Season 1",
       "chapter": 2,
       "season": 1,
-      "buildVersion": "11.00",
-      "sizeGB": 25.24,
-      "downloadUrl": "https://archive.org/download/Fortnite-11.00-CL-9562734.7z/11.00-CL-9562734.7z",
+      "buildVersion": "11.31",
+      "sizeGB": 28.67,
+      "downloadUrl": "https://archive.org/download/fn-v11-archive/builds/11.31-CL-10800459.7z",
       "runtimeProfile": "modern",
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch2-s1",
-      "url": "https://archive.org/download/Fortnite-11.00-CL-9562734.7z/11.00-CL-9562734.7z",
-      "version": "11.00",
-      "servers": [
+      "url": "https://archive.org/download/fn-v11-archive/builds/11.31-CL-10800459.7z",
+      "version": "11.31",
+      "sizeBytes": 28666306237,
+      "onlineProvider": {
+        "id": "eclipse-official",
+        "name": "Project Eclipse",
+        "label": "Eclipse"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
+          "id": "eclipse-official",
+          "name": "Project Eclipse",
+          "label": "Eclipse"
         },
         {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "vynx-official",
+          "name": "Project VYNX",
+          "label": "Vynx"
+        },
+        {
+          "id": "reef",
+          "name": "Reef",
+          "label": "Reef"
+        },
+        {
+          "id": "legacy-mp",
+          "name": "LegacyMP",
+          "label": "LegacyMP"
         }
-      ],
-      "sizeBytes": 25244361073
+      ]
     },
     "ch2-s2": {
       "id": "ch2-s2",
@@ -284,16 +281,6 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch2-s2",
       "url": "https://cdn.cbn.lol/12.41",
       "version": "12.41",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 42516907454,
       "onlineProvider": {
         "id": "ezfn",
@@ -310,6 +297,31 @@
           "id": "stellar",
           "name": "Stellar",
           "label": "Stellar"
+        },
+        {
+          "id": "interloop",
+          "name": "Project Interloop",
+          "label": "Interloop"
+        },
+        {
+          "id": "slurp",
+          "name": "Project Slurp",
+          "label": "Slurp"
+        },
+        {
+          "id": "horizon",
+          "name": "Horizon",
+          "label": "Horizon"
+        },
+        {
+          "id": "chapter-og",
+          "name": "Project Chapter OG",
+          "label": "Chapter OG"
+        },
+        {
+          "id": "evo",
+          "name": "Project EVO",
+          "label": "EVO"
         }
       ]
     },
@@ -325,51 +337,37 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch2-s3",
       "url": "https://archive.org/download/fortnite-cl-13715544/Fortnite-cl-13715544.7z",
       "version": "13.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 85051868529
+      "sizeBytes": 85051868529,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 2 Season 3 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch2-s4": {
       "id": "ch2-s4",
       "title": "Chapter 2 Season 4",
+      "label": "Chapter 2 Season 4",
+      "short": "CH2 · S4",
+      "era": "2020 · nexus war on Retrac's signed 14.60 client",
+      "artKey": "ch2-s4",
       "chapter": 2,
       "season": 4,
-      "buildVersion": "14.50",
-      "sizeGB": 28.77,
-      "downloadUrl": "https://archive.org/download/fortnite-release-14.50-cl-14643651.7z/%2B%2BFortnite%2BRelease-14.50-CL-14643651.7z",
+      "buildVersion": "14.60",
+      "sizeGB": 30.1,
+      "downloadUrl": "https://archive.org/download/fn-v14-archive/builds%2F14.60-CL-14786821.7z",
       "runtimeProfile": "modern",
-      "defaultInstallDir": "{AppDefaultBuildsDir}\\ch2-s4",
-      "url": "https://archive.org/download/fortnite-release-14.50-cl-14643651.7z/%2B%2BFortnite%2BRelease-14.50-CL-14643651.7z",
-      "version": "14.50",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 28769341535,
+      "defaultInstallDir": "{AppDefaultBuildsDir}\\ch2-s4-1460",
+      "url": "https://archive.org/download/fn-v14-archive/builds%2F14.60-CL-14786821.7z",
+      "version": "14.60",
+      "sizeBytes": 30100476531,
       "onlineProvider": {
-        "id": "retrac",
+        "id": "retrac-official",
         "name": "Retrac",
-        "label": "Retrac"
+        "label": "Retrac official launcher"
       },
       "onlineProviders": [
         {
-          "id": "retrac",
+          "id": "retrac-official",
           "name": "Retrac",
-          "label": "Retrac"
+          "label": "Retrac official launcher"
         }
       ]
     },
@@ -378,24 +376,26 @@
       "title": "Chapter 2 Season 5",
       "chapter": 2,
       "season": 5,
-      "buildVersion": "15.00",
-      "sizeGB": 30.29,
-      "downloadUrl": "https://archive.org/download/fn-v15-archive/builds%2F15.00-CL-14835335.7z",
+      "buildVersion": "15.50",
+      "sizeGB": 29.1,
+      "downloadUrl": "https://archive.org/download/fn-v15-archive/builds%2F15.50-CL-15526472.7z",
       "runtimeProfile": "modern",
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch2-s5",
-      "url": "https://archive.org/download/fn-v15-archive/builds%2F15.00-CL-14835335.7z",
-      "version": "15.00",
-      "servers": [
+      "url": "https://archive.org/download/fn-v15-archive/builds%2F15.50-CL-15526472.7z",
+      "version": "15.50",
+      "sizeBytes": 31247590105,
+      "onlineProvider": {
+        "id": "hydro",
+        "name": "Hydro",
+        "label": "Hydro"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "hydro",
+          "name": "Hydro",
+          "label": "Hydro"
         }
-      ],
-      "sizeBytes": 30293312103
+      ]
     },
     "ch2-s6": {
       "id": "ch2-s6",
@@ -409,41 +409,35 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch2-s6",
       "url": "https://archive.org/download/fn-v16-archive/builds%2F16.00-CL-15685441.7z",
       "version": "16.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 32285717194
+      "sizeBytes": 32285717194,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 2 Season 6 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch2-s7": {
       "id": "ch2-s7",
       "title": "Chapter 2 Season 7",
       "chapter": 2,
       "season": 7,
-      "buildVersion": "17.21",
-      "sizeGB": 30.89,
-      "downloadUrl": "https://archive.org/download/fn-v17-archive/17.21-CL-16967001.7z",
+      "buildVersion": "17.50",
+      "sizeGB": 34.56,
+      "downloadUrl": "https://archive.org/download/fn-v17-archive/builds%2F17.50-CL-17388565.7z",
       "runtimeProfile": "modern",
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch2-s7",
-      "url": "https://archive.org/download/fn-v17-archive/17.21-CL-16967001.7z",
-      "version": "17.21",
-      "servers": [
+      "url": "https://archive.org/download/fn-v17-archive/builds%2F17.50-CL-17388565.7z",
+      "version": "17.50",
+      "sizeBytes": 37109957370,
+      "onlineProvider": {
+        "id": "eon",
+        "name": "Project Eon",
+        "label": "Eon"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "eon",
+          "name": "Project Eon",
+          "label": "Eon"
         }
-      ],
-      "sizeBytes": 30893875564
+      ]
     },
     "ch2-s8": {
       "id": "ch2-s8",
@@ -457,17 +451,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch2-s8",
       "url": "https://archive.org/download/fn-v18-archive/builds%2F18.00-CL-17468642.7z",
       "version": "18.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 36818767206
+      "sizeBytes": 36818767206,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 2 Season 8 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch3-s1": {
       "id": "ch3-s1",
@@ -481,17 +467,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch3-s1",
       "url": "https://archive.org/download/Fortnite-19.01-CL-18489740.zip/19.01-CL-18489740.zip",
       "version": "19.01",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 20890688413
+      "sizeBytes": 20890688413,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live Chapter 3 Season 1 server is listed. Project Origins' invite has expired and BlueOG has no verified public launcher, so Play stays offline until a populated 19.01 host is available."
     },
     "ch3-s2": {
       "id": "ch3-s2",
@@ -505,17 +483,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch3-s2",
       "url": "https://archive.org/download/fn-v20-archive/builds%2F20.00-CL-19458861.7z",
       "version": "20.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 30449531352
+      "sizeBytes": 30449531352,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 3 Season 2 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch3-s3": {
       "id": "ch3-s3",
@@ -529,17 +499,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch3-s3",
       "url": "https://archive.org/download/fn-v21-archive/builds%2F21.00-CL-20463113.7z",
       "version": "21.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 22624469153
+      "sizeBytes": 22624469153,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 3 Season 3 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch3-s4": {
       "id": "ch3-s4",
@@ -553,17 +515,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch3-s4",
       "url": "https://archive.org/download/fn-v22-archive/builds%2F22.00-CL-22149829.7z",
       "version": "22.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 20268856467
+      "sizeBytes": 20268856467,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 3 Season 4 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch4-s1": {
       "id": "ch4-s1",
@@ -577,17 +531,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch4-s1",
       "url": "https://archive.org/download/23.20-cl-23783097/23.20-CL-23783097.zip",
       "version": "23.20",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 33544852956
+      "sizeBytes": 33544852956,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 4 Season 1 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch4-s2": {
       "id": "ch4-s2",
@@ -601,17 +547,19 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch4-s2",
       "url": "https://archive.org/download/24.20-cl-25156858/24.20-CL-25156858.zip",
       "version": "24.20",
-      "servers": [
+      "sizeBytes": 33412713556,
+      "onlineProvider": {
+        "id": "rewind-official",
+        "name": "Project Rewind",
+        "label": "Rewind"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "rewind-official",
+          "name": "Project Rewind",
+          "label": "Rewind"
         }
-      ],
-      "sizeBytes": 33412713556
+      ]
     },
     "ch4-s3": {
       "id": "ch4-s3",
@@ -625,17 +573,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch4-s3",
       "url": "https://archive.org/download/fn-v25-archive/builds%2F25.00-CL-25784668.7z",
       "version": "25.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 58602866850
+      "sizeBytes": 58602866850,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 4 Season 3 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch4-s4": {
       "id": "ch4-s4",
@@ -649,17 +589,19 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch4-s4",
       "url": "https://fortforge.co.uk/download/60c49654-8ab0-441d-9ef3-da9ee2f58e2d/build",
       "version": "26.30",
-      "servers": [
+      "sizeBytes": 74419514811,
+      "onlineProvider": {
+        "id": "venom",
+        "name": "Project Venom",
+        "label": "Venom"
+      },
+      "onlineProviders": [
         {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
+          "id": "venom",
+          "name": "Project Venom",
+          "label": "Venom"
         }
-      ],
-      "sizeBytes": 74419514811
+      ]
     },
     "ch4-s5": {
       "id": "ch4-s5",
@@ -673,17 +615,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch4-s5",
       "url": "https://cdn.cbn.lol/27.00",
       "version": "27.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
-      "sizeBytes": 21191740399
+      "sizeBytes": 21191740399,
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Fortnite OG server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch5-s1": {
       "id": "ch5-s1",
@@ -697,22 +631,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch5-s1",
       "url": "https://archive.org/download/28.30-cl-31511038.7z/28.30-CL-31511038.7z",
       "version": "28.30",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 46055666663,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "Project Rewind now hosts Chapter 4 Season 2; no live Chapter 5 Season 1 server is listed. Install the offline archive or locate an existing build."
     },
     "ch5-s2": {
       "id": "ch5-s2",
@@ -726,22 +647,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch5-s2",
       "url": "https://fortforge.co.uk/download/38052f13-5afc-429a-a361-7a559285b5b4/build",
       "version": "29.30",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 59492160383,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 5 Season 2 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch5-s3": {
       "id": "ch5-s3",
@@ -755,22 +663,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch5-s3",
       "url": "https://fortforge.co.uk/download/8b9818ef-ae3e-49e5-9e62-e3100ccbcffe/build",
       "version": "30.30",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 73367000433,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 5 Season 3 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch5-s4": {
       "id": "ch5-s4",
@@ -784,22 +679,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch5-s4",
       "url": "https://fortforge.co.uk/download/ab5f64a1-f49e-4a3c-add2-f31c33e7ca53/build",
       "version": "31.40",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 64131788085,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 5 Season 4 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch5-remix": {
       "id": "ch5-remix",
@@ -813,22 +695,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch5-remix",
       "url": "https://fortforge.co.uk/download/8d742309-e9de-4abb-859e-71915c0141e7/build",
       "version": "32.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 48165375351,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 5 Season 5 / Chapter 2 Remix server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch6-s1": {
       "id": "ch6-s1",
@@ -842,22 +711,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch6-s1",
       "url": "https://archive.org/download/fortniteBuild33.20/Fortnite.7z",
       "version": "33.20",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 118808310143,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 6 Season 1 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch6-s2": {
       "id": "ch6-s2",
@@ -871,22 +727,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch6-s2",
       "url": "https://archive.org/download/fn-v34-archive/34.00-CL-40446427.zip",
       "version": "34.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 49194881985,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 6 Season 2 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch6-s3": {
       "id": "ch6-s3",
@@ -900,22 +743,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch6-s3",
       "url": "https://archive.org/download/fn-v36-archive/36.00-CL-43214806.zip",
       "version": "36.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 85268125327,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 6 Season 3 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch6-s4": {
       "id": "ch6-s4",
@@ -929,22 +759,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch6-s4",
       "url": "https://archive.org/download/fn-v37-archive/37.00-CL-44501951.zip",
       "version": "37.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 96145206471,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 6 Season 4 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch6-mini1": {
       "id": "ch6-mini1",
@@ -958,22 +775,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch6-mini1",
       "url": "https://archive.org/download/fortnite-cert-cl-3532353-1.-7z/%2B%2BFortnite%2BCert-CL-3532353%20%281%29.7z",
       "version": "35.30",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 5428813433,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 6 Mini Season 1 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch6-mini2": {
       "id": "ch6-mini2",
@@ -987,22 +791,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch6-mini2",
       "url": "https://archive.org/download/fn-v38-archive/38.00-CL-47291259.zip",
       "version": "38.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 101372711167,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 6 Mini Season 2 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch7-s1": {
       "id": "ch7-s1",
@@ -1016,22 +807,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch7-s1",
       "url": "https://archive.org/download/fn-v39-archive/39.00-CL-48444883.zip",
       "version": "39.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 155247495991,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 7 Season 1 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch7-s2": {
       "id": "ch7-s2",
@@ -1045,22 +823,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch7-s2",
       "url": "https://archive.org/download/fortnite_202603/Fortnite.rar",
       "version": "40.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 106817993494,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 7 Season 2 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch7-s3": {
       "id": "ch7-s3",
@@ -1074,22 +839,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch7-s3",
       "url": "https://archive.org/download/41.20-cl-55550516/41.20-CL-55550516.zip",
       "version": "41.20",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 96407407168,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 7 Season 3 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch7-s4": {
       "id": "ch7-s4",
@@ -1103,22 +855,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch7-s4",
       "url": "https://fortforge.co.uk/download/34e37a10-4a84-4cee-861e-a96635693300/build",
       "version": "42.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 145317973819,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 7 Season 4 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     },
     "ch7-mini1": {
       "id": "ch7-mini1",
@@ -1132,22 +871,9 @@
       "defaultInstallDir": "{AppDefaultBuildsDir}\\ch7-mini1",
       "url": "https://fortforge.co.uk/download/ab2ab020-c255-4580-8754-71a9b035711b/build",
       "version": "43.00",
-      "servers": [
-        {
-          "name": "Reboot",
-          "url": "https://rebootmp.com/"
-        },
-        {
-          "name": "Carbon",
-          "url": "https://builds.cbn.lol/"
-        }
-      ],
       "sizeBytes": 150573772350,
-      "onlineProvider": {
-        "id": "ezfn-hybrid",
-        "name": "EZFN Hybrid",
-        "label": "EZFN Hybrid"
-      }
+      "archiveInstallable": true,
+      "onlineUnavailableMessage": "No live online Chapter 7 Mini Season 1 server is listed. Online play stays offline until a populated host is available. Install the offline archive or locate an existing build."
     }
   }
 }

@@ -589,6 +589,10 @@ export interface BuildSource {
   onlineProvider?: OnlineProviderConfig
   /** providers selectable for this season in the server dropdown */
   onlineProviders?: OnlineProviderConfig[]
+  /** season-specific explanation when no live online route is available */
+  onlineUnavailableMessage?: string
+  /** installable archive remains available while Play stays offline */
+  archiveInstallable?: boolean
   /** archive-only card; no Play route is offered */
   archived?: boolean
   /** extra seasons can declare their own chapter/season metadata */

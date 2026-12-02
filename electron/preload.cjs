@@ -66,6 +66,8 @@ contextBridge.exposeInMainWorld('arc', {
   providerCatalog: () => ipcRenderer.invoke('arc:provider-catalog'),
   providerLauncherDetect: (providerId) =>
     ipcRenderer.invoke('arc:provider-launcher-detect', providerId),
+  providerLauncherAdopt: (providerId) =>
+    ipcRenderer.invoke('arc:provider-launcher-adopt', providerId),
   launcherAuthStatus: (providerId) =>
     ipcRenderer.invoke('arc:launcher-auth-status', providerId),
   scanLauncherAccounts: () => ipcRenderer.invoke('arc:scan-launcher-accounts'),

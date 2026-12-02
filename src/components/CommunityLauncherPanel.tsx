@@ -31,6 +31,8 @@ interface CommunityLauncherPanelProps {
   onImported: (providerId: string) => void
   /** close the modal and hand the player back to the installed season card */
   onDone?: () => void
+  /** launcher-hub copy instead of the legacy season-card copy */
+  context?: 'season' | 'hub'
 }
 
 type Phase = 'idle' | 'scanning' | 'installing' | 'done' | 'error'
@@ -57,6 +59,7 @@ export function CommunityLauncherPanel({
   verified,
   onImported,
   onDone,
+  context = 'season',
 }: CommunityLauncherPanelProps) {
   const [candidates, setCandidates] = useState<CommunityLauncherCandidate[]>([])
   const [status, setStatus] = useState<CommunityLauncherStatus | null>(null)
@@ -159,7 +162,8 @@ export function CommunityLauncherPanel({
         <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-400/30 bg-emerald-500/10 px-3 py-2">
           <BadgeCheck className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
           <p className="min-w-0 flex-1 truncate text-[11px] text-emerald-100">
-            {status?.executableName || 'Community launcher'} ready — Install Season is unlocked.
+            {status?.executableName || 'Community launcher'} ready —{' '}
+            {context === 'hub' ? 'Open Launcher is unlocked.' : 'Install Season is unlocked.'}
           </p>
           {status?.defender === 'unavailable' && (
             <span className="shrink-0 text-[10px] text-emerald-200/70">Defender CLI unavailable</span>
@@ -178,16 +182,32 @@ export function CommunityLauncherPanel({
             className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-emerald-400/45 bg-emerald-400/15 px-3 py-2.5 text-[12px] font-bold text-emerald-50 shadow-[0_14px_30px_-18px_rgba(16,185,129,0.9)] transition-all duration-200 hover:-translate-y-0.5 hover:border-emerald-300/70 hover:bg-emerald-400/20 hover:text-white disabled:cursor-wait disabled:opacity-50"
           >
             <CheckCircle2 className="h-4 w-4" />
-            Done — Back to Season Card
+            {context === 'hub' ? (
+              'Done — Back to Launcher Hub'
+            ) : (
+              <>
+                Done — Back to Season Card
+              </>
+            )}
           </button>
           <p className="mt-1.5 flex items-start gap-1.5 text-[10.5px] leading-relaxed text-fog">
             <ArrowLeft className="mt-0.5 h-3 w-3 shrink-0 text-emerald-300/80" />
             <span>
-              Step 1 already unlocked{' '}
-              {installed ? 'Install Season and Start' : 'Install Season'}. Step 2 below is only
-              needed if VAULTED has not imported this community's launcher yet
-              {installed ? ' — yours is already ready.' : '.'} Importing it starts the season
-              immediately.
+              {context === 'hub' ? (
+                <>
+                  Step 2 is only needed if VAULTED has not imported this community's launcher yet.
+                  Importing it unlocks <strong className="text-emerald-100">Open Launcher</strong>{' '}
+                  on its hub card immediately{installed ? ' — yours is already ready.' : '.'}
+                </>
+              ) : (
+                <>
+                  Step 1 already unlocked{' '}
+                  {installed ? 'Install Season, then Play Season' : 'Install Season'}. Step 2 below is
+                  only needed if VAULTED has not imported this community's launcher yet
+                  {installed ? ' — yours is already ready.' : '.'} Importing it starts the season
+                  immediately.
+                </>
+              )}
             </span>
           </p>
 

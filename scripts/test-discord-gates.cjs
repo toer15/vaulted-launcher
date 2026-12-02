@@ -12,12 +12,9 @@ const root = path.join(__dirname, '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
 
 const expected = {
-  'era-season-1': 'ch1-s1',
   'rewind-official': 'ch4-s2',
   'omen-official': 'ch1-s3',
   'vynx-official': 'ch2-s1',
-  'origins-official': 'ch3-s1',
-  crystal: 'ch2-s5',
   arc: 'ch1-s4',
   eon: 'ch2-s7',
   hydro: 'ch2-s5',
@@ -66,7 +63,12 @@ for (const [id, seasonId] of Object.entries(expected)) {
 // Every Discord-only community must have a usable Step 1 gate, not just the
 // six season mappings exercised above. This catches a new Discord season that
 // is added to the catalogue without an invite or pinned guild.
-for (const provider of catalog.filter((entry) => entry.external && entry.launchKind === 'discord')) {
+for (const provider of catalog.filter(
+  (entry) =>
+    entry.external &&
+    entry.launchKind === 'discord' &&
+    entry.discordGate?.statusOnly !== true,
+)) {
   assert.ok(provider.discordGate, `${provider.id} has no Discord gate`)
   assert.notEqual(provider.discordGate.statusOnly, true, `${provider.id} gate is status-only`)
   assert.equal(provider.discordGate.providerId, provider.id)

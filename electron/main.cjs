@@ -1,4 +1,4 @@
-const { app, BrowserWindow, WebContentsView, dialog, ipcMain, safeStorage, shell } = require('electron')
+const { app, BrowserWindow, WebContentsView, dialog, ipcMain, safeStorage, screen, shell } = require('electron')
 const path = require('node:path')
 const fs = require('node:fs')
 const os = require('node:os')
@@ -298,9 +298,15 @@ function send(channel, payload) {
 
 function windowSize() {
   const match = /^(\d{3,4})x(\d{3,4})$/.exec(SMOKE_SIZE)
-  return match
+  const requested = match
     ? { width: Number(match[1]), height: Number(match[2]) }
-    : { width: 1180, height: 840 }
+    : { width: 1600, height: 900 }
+  const workArea = screen.getPrimaryDisplay()?.workAreaSize
+  if (!workArea) return requested
+  return {
+    width: Math.min(requested.width, workArea.width),
+    height: Math.min(requested.height, workArea.height),
+  }
 }
 
 function createWindow() {
@@ -600,7 +606,13 @@ function assertBuild(payload) {
   }
 }
 
-const CLIENT_EXE = 'fortniteclient-win64-shipping.exe'
+const {
+  CLIENT_EXE,
+  isClientExecutableName,
+  findPrimaryExecutable,
+  findExecutable,
+} = require('./buildExecutable.cjs')
+
 /** Every process image a Fortnite session can leave behind on Windows. Stop
  *  closes the whole set, not just the PID VAULTED happened to observe first. */
 const FORTNITE_GAME_IMAGES = Object.freeze([
@@ -613,69 +625,6 @@ const FORTNITE_GAME_IMAGES = Object.freeze([
   'FortniteLauncher.exe',
   'oAC.exe',
 ])
-
-/** Newer builds also ship bootstrapper copies next to the real client. */
-function isClientExecutableName(name) {
-  const lower = String(name).toLowerCase()
-  return lower === CLIENT_EXE || lower.startsWith(`${CLIENT_EXE}_`)
-}
-
-function findClientExecutable(root, accept) {
-  const visited = new Set()
-
-  const walk = (dir, depth) => {
-    if (depth > 16) return null
-
-    let real
-    try {
-      real = fs.realpathSync(dir).toLowerCase()
-    } catch {
-      return null
-    }
-    if (visited.has(real)) return null
-    visited.add(real)
-
-    let entries
-    try {
-      entries = fs.readdirSync(dir, { withFileTypes: true })
-    } catch {
-      return null
-    }
-
-    for (const entry of entries) {
-      if (entry.isDirectory() || !accept(entry.name)) continue
-      const full = path.join(dir, entry.name)
-      try {
-        if (fs.statSync(full).size > 0) return full
-      } catch {
-        /* unreadable entry, keep looking */
-      }
-    }
-
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue
-      const found = walk(path.join(dir, entry.name), depth + 1)
-      if (found) return found
-    }
-
-    return null
-  }
-
-  return walk(root, 0)
-}
-
-function findPrimaryExecutable(root) {
-  return findClientExecutable(root, (name) => name.toLowerCase() === CLIENT_EXE)
-}
-
-function findExecutable(root) {
-  // Prefer the real client. Only fall back to an EAC/EOS/BattlEye bootstrapper
-  // when an archive genuinely has no plain Shipping.exe.
-  return (
-    findPrimaryExecutable(root) ??
-    findClientExecutable(root, (name) => name.toLowerCase().startsWith(`${CLIENT_EXE}_`))
-  )
-}
 
 /* ---------------- Discord-hosted season archives ------------------------- */
 
@@ -909,16 +858,22 @@ function scanForBuilds(extraRoots = []) {
   let budget = 6000
 
   const addFolder = (folder) => {
+    if (!folder) return
+    const resolved = path.resolve(folder)
+    const key = resolved.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
     try {
-      if (!folder || !fs.statSync(folder).isDirectory()) return
-      if (fs.readdirSync(folder).length === 0) return
+      if (!fs.statSync(resolved).isDirectory()) return
+      if (fs.readdirSync(resolved).length === 0) return
+      // A FortniteGame data tree can survive after its client executable is
+      // gone. That folder is not launchable, so it must not become an
+      // installed profile or make the card show Play Season.
+      if (!findExecutable(resolved)) return
     } catch {
       return
     }
-    const key = path.resolve(folder).toLowerCase()
-    if (seen.has(key)) return
-    seen.add(key)
-    found.push(path.resolve(folder))
+    found.push(resolved)
   }
 
   const walk = (dir, depth) => {
@@ -937,8 +892,8 @@ function scanForBuilds(extraRoots = []) {
 
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) {
-        // An external launcher can own the client exe; the FortniteGame data
-        // folder is enough to identify this directory as a build root.
+        // A FortniteGame tree is only a build root when addFolder can also
+        // find its launchable client; a data-only leftover stays hidden.
         if (entry.name.toLowerCase() === 'fortnitegame') addFolder(dir)
         walk(full, depth + 1)
       } else if (isClientExecutableName(entry.name)) {
@@ -953,10 +908,9 @@ function scanForBuilds(extraRoots = []) {
     if (!fs.existsSync(root)) continue
     walk(root, 0)
 
-    // External launchers can own the client executable, so a build folder may
-    // contain no FortniteGame tree or Shipping.exe. For the explicitly chosen
-    // builds root, add version-named direct subfolders that produced no deeper
-    // match. Downloaded roots with a real client are already covered above.
+    // For an explicitly chosen builds root, add version-named direct
+    // subfolders that produced no deeper match. addFolder still has to find a
+    // launchable client; launcher libraries are scanned separately.
     if (!explicitSet.has(path.resolve(root).toLowerCase())) continue
 
     let entries
@@ -2891,17 +2845,27 @@ function closeProcessTreeGracefully(pid) {
  */
 function fortniteClientProbe() {
   if (process.platform !== 'win32') return Promise.resolve({ ok: true, running: false })
-  return new Promise((resolve) => {
-    execFile(
-      'tasklist',
-      ['/FI', 'IMAGENAME eq FortniteClient-Win64-Shipping.exe', '/NH', '/FO', 'CSV'],
-      { windowsHide: true, timeout: 8_000 },
-      (error, stdout) => {
-        if (error || typeof stdout !== 'string') return resolve({ ok: false, running: false })
-        resolve({ ok: true, running: /FortniteClient-Win64-Shipping\.exe/i.test(stdout) })
-      },
-    )
-  })
+  // Omen runs the 3.6 client as oAC.exe under its anti-cheat wrapper; the
+  // game window is real but no FortniteClient-Win64-Shipping.exe exists. Both
+  // images count as the running game, otherwise VAULTED reports the live
+  // client as closed and starts a second, unauthenticated copy.
+  const images = ['FortniteClient-Win64-Shipping.exe', 'oAC.exe']
+  const check = (image) =>
+    new Promise((resolve) => {
+      execFile(
+        'tasklist',
+        ['/FI', `IMAGENAME eq ${image}`, '/NH', '/FO', 'CSV'],
+        { windowsHide: true, timeout: 8_000 },
+        (error, stdout) => {
+          if (error || typeof stdout !== 'string') return resolve({ ok: false, running: false })
+          resolve({ ok: true, running: stdout.toLowerCase().includes(image.toLowerCase()) })
+        },
+      )
+    })
+  return Promise.all(images.map(check)).then((results) => ({
+    ok: results.some((result) => result.ok),
+    running: results.some((result) => result.running),
+  }))
 }
 
 /**
@@ -2953,12 +2917,12 @@ function beginCompanionGameWatch({ providerId, launcherPid, launcherNames = [], 
     try {
       await delay(1_200)
       let launcher = launcherPid
-      let running = await processPidsByImage([CLIENT_EXE])
+      let running = await processPidsByImage([CLIENT_EXE, 'oAC.exe'])
       if (running.length === 0) {
         // Re-check after the launcher's own auto-start window so VAULTED never
         // clicks Stop on a game the launcher just opened by itself.
         await delay(800)
-        running = await processPidsByImage([CLIENT_EXE])
+        running = await processPidsByImage([CLIENT_EXE, 'oAC.exe'])
         if (running.length === 0) {
           await hideCompanionLauncher(launcher)
           const play = await clickCompanionPlayButton(launcher)
@@ -2980,7 +2944,7 @@ function beginCompanionGameWatch({ providerId, launcherPid, launcherNames = [], 
       let gamePid = null
       while (Date.now() < deadline) {
         if (companionGameWaits.get(id) !== token) return
-        const pids = await processPidsByImage([CLIENT_EXE])
+        const pids = await processPidsByImage([CLIENT_EXE, 'oAC.exe'])
         if (pids.length > 0) {
           const owned = gameExecutable ? await executablePids(gameExecutable) : []
           gamePid = owned[0] || pids[0]
@@ -2998,7 +2962,7 @@ function beginCompanionGameWatch({ providerId, launcherPid, launcherNames = [], 
       send('arc:companion-game-timeout', {
         providerId: id,
         message:
-          'The launcher opened but Fortnite did not start. If Windows asked to allow the launcher through the firewall, choose Allow, then press Start again.',
+          'The launcher opened but Fortnite did not start. If Windows asked to allow the launcher through the firewall, choose Allow, then press Play Season again.',
       })
     } catch (error) {
       if (companionGameWaits.get(id) === token) {
@@ -3216,7 +3180,9 @@ function beginCompanionAutoPlay({
           attentionNotified = true
           send('arc:companion-play-attention', {
             providerId: id,
-            message: 'The launcher is not ready to play this build yet. Finish its setup, then press Play again.',
+            message: id.startsWith('era')
+              ? "Era no longer offers this season's build on its server; it has rotated to a newer season. Install the season Era hosts now, or pick another hosted season."
+              : 'The launcher is not ready to play this build yet. Finish its setup, then press Play again.',
           })
         }
         // Era/Hydro/Omen/Retrac are seeded directly on disk. Give a slow
@@ -3240,6 +3206,26 @@ function beginCompanionAutoPlay({
         }
         await delay(1_500)
         continue
+      }
+      if (
+        result?.status === 'failed' &&
+        /not_found|doesn't exist|does not exist|verify_failed|unknown build/i.test(
+          String(result.detail || ''),
+        )
+      ) {
+        // The community's own launch check says this build is gone from its
+        // server (Era rotated to a newer season). Starting the raw client now
+        // would only show Epic's email/password screen, so stop with the real
+        // reason instead of falling back to an unauthenticated launch.
+        companionPlayRuns.delete(id)
+        companionGameWaits.delete(id)
+        await hideCompanionLauncher(pid)
+        send('arc:companion-play-attention', {
+          providerId: id,
+          message:
+            'This community no longer hosts that season on its server, so it cannot sign the client in. Install the season it hosts now, or pick another hosted season.',
+        })
+        return
       }
       const needsSignIn = await signedOut()
       if (needsSignIn === true) {
@@ -3270,7 +3256,7 @@ function beginCompanionAutoPlay({
     send('arc:companion-play-timeout', {
       providerId: id,
       message:
-        "VAULTED could not finish the launcher's Play action automatically. Finish its one-time setup, then press Start again.",
+        "VAULTED could not finish the launcher's Play action automatically. Finish its one-time setup, then press Play Season again.",
     })
   })()
   return { waiting: true }
@@ -3309,8 +3295,6 @@ function watchCommunityGameStart({
   launcherNames = [],
   gameExecutable,
   gameFolder = '',
-  // Milliseconds Play gives the launcher before it starts the client itself.
-  directFallbackMs = 15_000,
 }) {
   const id = String(providerId || '').trim().toLowerCase()
   const pid = Number(launcherPid)
@@ -3321,12 +3305,10 @@ function watchCommunityGameStart({
     try {
       const startedAt = Date.now()
       const deadline = startedAt + COMMUNITY_GAME_TIMEOUT_MS
-      let directAt = startedAt + Math.max(1_000, Number(directFallbackMs) || 15_000)
-      let directAttempted = false
       let gamePid = null
       while (Date.now() < deadline) {
         if (companionGameWaits.get(id) !== token) return
-        const pids = await processPidsByImage([CLIENT_EXE])
+        const pids = await processPidsByImage([CLIENT_EXE, 'oAC.exe'])
         if (pids.length > 0) {
           const owned = gameExecutable ? await executablePids(gameExecutable) : []
           gamePid = owned[0] || pids[0]
@@ -3338,60 +3320,9 @@ function watchCommunityGameStart({
           gamePid = pid
           break
         }
-        // A launcher that stays open without ever pressing its own Play must
-        // not leave the season closed. The handoff had its chance; start the
-        // exact downloaded client directly instead of waiting ten minutes.
-        if (!directAttempted && Date.now() >= directAt && gameFolder) {
-          // The launcher may be showing its own sign-in or setup page right
-          // now. Starting the client over a visible account page (and hiding
-          // that page) is never allowed: give the player time instead.
-          // Multi-process launchers publish helpers before the UI process, so
-          // resolve the window owner across all of them, not just the PID this
-          // Play happened to spawn.
-          const launcherPids =
-            launcherNames.length > 0 ? await processPidsByImage(launcherNames) : []
-          const windowPid = await findCompanionWindowPid([pid, ...launcherPids])
-          if (windowPid > 0 && (await isCompanionLauncherVisible(windowPid))) {
-            directAt = Date.now() + 30_000
-          } else {
-            directAttempted = true
-            try {
-              const direct = await startSeasonClientDirect({
-                buildId: companionBuildIds.get(id) || '',
-                providerId: id,
-                folder: gameFolder,
-                executable: gameExecutable || '',
-                cancelled: () => companionGameWaits.get(id) !== token,
-              })
-              if (direct.launched) {
-                // A launcher can reveal its account page during the second the
-                // client takes to start. Undo the direct start rather than
-                // hiding the sign-in the player is looking at.
-                const latePids =
-                  launcherNames.length > 0 ? await processPidsByImage(launcherNames) : []
-                const lateWindow = await findCompanionWindowPid([pid, ...latePids])
-                if (lateWindow > 0 && (await isCompanionLauncherVisible(lateWindow))) {
-                  const directBuildId = companionBuildIds.get(id) || ''
-                  const tracked = directBuildId ? running.get(directBuildId) : null
-                  if (tracked && tracked.pid === direct.pid) running.delete(directBuildId)
-                  if (direct.pid) await killProcessTree(direct.pid)
-                  directAttempted = false
-                  directAt = Date.now() + 30_000
-                  continue
-                }
-                gamePid = direct.pid || pid
-                break
-              }
-            } catch (error) {
-                // Keep waiting: the launcher may still start the game itself.
-                console.warn(
-                  `[VAULTED] Direct start for ${id} failed: ${
-                    error instanceof Error ? error.message : error
-                  }`,
-                )
-              }
-            }
-          }
+        // Never start the raw client here. Online seasons need the community's
+        // sign-in exchange; a bare exe only reaches Epic's login screen, which
+        // is worse than an honest timeout. The launcher owns the launch.
         await delay(1_500)
       }
       if (companionGameWaits.get(id) !== token) return
@@ -3472,13 +3403,15 @@ function watchCommunityLauncherExit(providerId, child, launcherNames = []) {
   })
 }
 
-function startCompanionSessionMonitor(providerId, executable) {
+function startCompanionSessionMonitor(providerId, executable, buildId = '') {
   const id = String(providerId || '').trim().toLowerCase()
   if (!id) return null
   const existing = companionMonitors.get(id)
   if (existing) return existing
   const state = {
     providerId: id,
+    buildId: String(buildId || companionBuildIds.get(id) || ''),
+    startedAt: Date.now(),
     executable: executable || '',
     gamePid: null,
     checking: false,
@@ -3503,6 +3436,19 @@ function startCompanionSessionMonitor(providerId, executable) {
       clearInterval(state.timer)
       companionMonitors.delete(id)
       await closeCompanionLauncherForProvider(id)
+      // Clear the season card when the launcher-started game exits. Without
+      // this event a launcher-opened session kept the card on Running forever,
+      // even after its Fortnite window was gone.
+      send('arc:build-exited', {
+        id: state.buildId || id,
+        providerId: id,
+        companion: true,
+        code: null,
+        signal: null,
+        durationMs: Math.max(0, Date.now() - state.startedAt),
+        expected: false,
+        reason: 'client-closed',
+      })
       send('arc:provider-launcher-exited', { providerId: id, pid: null, reason: decision.reason })
     } finally {
       state.checking = false
@@ -3569,9 +3515,9 @@ async function startCompanionLauncher(providerId, launchOptions = {}) {
   if (id === 'eon' && safeFolder) {
     await configureEonForFolder(safeFolder, providerWindowNames(metadata))
   }
-  const existing = providerLaunchers.get(id)
+      const existing = providerLaunchers.get(id)
   if (existing) {
-    startCompanionSessionMonitor(id, executable)
+    startCompanionSessionMonitor(id, executable, launchOptions.buildId || '')
     return { pid: existing.pid, executable, alreadyRunning: true }
   }
   // A community launcher imported from Discord is a hidden companion too: it
@@ -4542,6 +4488,17 @@ function communityLauncherProviderId(providerId) {
  * Start the imported community launcher 100% hidden. It provides the hosted
  * backend session for the season; VAULTED keeps the only visible window.
  */
+function launcherUsesChromium(executable) {
+  const resources = path.join(path.dirname(executable), 'resources')
+  return ['app.asar', 'electron.asar', 'default_app.asar', 'app'].some((name) => {
+    try {
+      return fs.existsSync(path.join(resources, name))
+    } catch {
+      return false
+    }
+  })
+}
+
 async function startImportedCommunityLauncher(providerId, launchOptions = {}) {
   const id = String(providerId || '').trim().toLowerCase()
   if (!id || isBannedProvider(id)) return null
@@ -4571,7 +4528,13 @@ async function startImportedCommunityLauncher(providerId, launchOptions = {}) {
   // downloaded build to its library through the library API it already uses.
   // Launchers that are not WebView2 ignore the variable.
   const bridgePort = await allocateLauncherDebugPort()
-  const child = spawn(executable, [], {
+  // Electron launchers (Era, for example) ignore WebView2's environment
+  // variable, so they only expose their Play/library page through the CLI
+  // switch. Without it the auto-Play bridge cannot sign in or launch a hosted
+  // season, and VAULTED fell back to a raw client that showed Epic's login.
+  const launcherArgs =
+    bridgePort && launcherUsesChromium(executable) ? [`--remote-debugging-port=${bridgePort}`] : []
+  const child = spawn(executable, launcherArgs, {
     detached: true,
     stdio: 'ignore',
     windowsHide: true,
@@ -4851,21 +4814,54 @@ async function autoDiscoverCommunityLauncher(providerId) {
   return ''
 }
 
+/** A pinned season route (era-season-1) is served by its project launcher. */
+function providerLauncherAlias(id) {
+  const base = String(id || '').replace(/-season-\d+$/, '')
+  if (base !== id && providerCatalog().some((entry) => entry.id === `${base}-official`)) {
+    return `${base}-official`
+  }
+  if (id === 'omen') return 'omen-official'
+  if (id === 'era') return 'era-official'
+  return id
+}
+
 /** Public companion-launcher detection; never returns the filesystem path. */
 function providerLauncherStatus(providerId) {
   const id = String(providerId || '').trim().toLowerCase()
   if (!id) return null
-  const provider = providerCatalog().find((entry) => entry.id === id)
+  // Era's Season 1 card is a pinned Discord route, but the launcher it needs is
+  // Era's official runtime. Resolve the same project before reporting Step 1.
+  const alias = providerLauncherAlias(id)
+  const provider =
+    providerCatalog().find((entry) => entry.id === id) ??
+    providerCatalog().find((entry) => entry.id === alias)
   const metadata = provider?.launcher
-  if (!provider && !metadata) return null
+  const runtime = providerRuntimeMetadata(id) || (alias !== id ? providerRuntimeMetadata(alias) : null)
+  if (!provider && !metadata && !runtime) return null
   // A launcher imported from the community Discord is a real Step 1 unlock,
-  // exactly like a catalog runtime detected on this PC.
-  const imported = communityLauncherExecutable(id, communityLauncherRoot())
+  // exactly like a catalog runtime detected on this PC. When the catalog names
+  // its executable, reject an imported game client or unrelated .exe before it
+  // can satisfy the gate.
+  const importedRaw =
+    communityLauncherExecutable(id, communityLauncherRoot()) ||
+    (alias !== id ? communityLauncherExecutable(alias, communityLauncherRoot()) : '')
+  const expectedNames = new Set(
+    (metadata?.executableNames || [])
+      .map((name) => String(name || '').trim().toLowerCase())
+      .filter(Boolean),
+  )
+  const imported =
+    importedRaw &&
+    (expectedNames.size === 0 || expectedNames.has(path.basename(importedRaw).toLowerCase()))
+      ? importedRaw
+      : ''
+  const runtimeInstalled = Boolean(runtime && installedExecutable(runtime))
   return {
     providerId: id,
-    label: metadata?.label || provider?.label || id,
-    installed: Boolean(metadata && installedExecutable(metadata)) || Boolean(imported),
-    source: imported ? 'community' : 'catalog',
+    label: metadata?.label || runtime?.label || provider?.label || id,
+    installed:
+      Boolean(metadata && installedExecutable(metadata)) || runtimeInstalled || Boolean(imported),
+    source: imported ? 'community' : runtimeInstalled ? 'runtime' : 'catalog',
   }
 }
 
@@ -8063,6 +8059,7 @@ function registerDirectGameSession(id, entry, child = null) {
     const expected = expectedBuildCloses.delete(id)
     send('arc:build-exited', {
       id,
+      providerId: entry.providerId || '',
       code: Number.isInteger(code) ? code : null,
       signal: signal ?? null,
       durationMs: Math.max(0, Date.now() - entry.startedAt),
@@ -8470,7 +8467,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         if (lastExit !== null) {
           return {
             opened: false,
-            error: `${profile.label} closed immediately after it started (exit code ${lastExit}), so its installation at ${path.dirname(current)} is incomplete. Reinstall it from its official installer, then press Start again.`,
+            error: `${profile.label} closed immediately after it started (exit code ${lastExit}), so its installation at ${path.dirname(current)} is incomplete. Reinstall it from its official installer, then press Play Season again.`,
           }
         }
         return {
@@ -8999,7 +8996,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         opened: false,
         community: true,
         inviteUrl: communityUrl,
-        error: `${profile.label} has no launcher installed on this PC. Open the ${profile.label} community step inside VAULTED, install its launcher there, then press Start again.`,
+        error: `${profile.label} has no launcher installed on this PC. Open the ${profile.label} community step inside VAULTED, install its launcher there, then press Play Season again.`,
       }
     }
 
@@ -9036,44 +9033,11 @@ async function openProviderSeasonEntry(providerId, options = {}) {
     options && typeof options === 'object' && !Array.isArray(options) ? options : {}
   // Sign-in is a launcher-only action: never start the game for it.
   if (launchOptions.signInOnly === true) return handoff
-  // Only a community project may be started outside its launcher. A managed
-  // provider (EZFN, Stellar, Era's native route) must keep its own injector and
-  // login exchange, so this fallback is never a way around them.
-  let communityProfile = null
-  try {
-    communityProfile = providerProfile(providerId)
-  } catch {
-    communityProfile = null
-  }
-  if (communityProfile?.external !== true) return handoff
-  try {
-    const direct = await startSeasonClientDirect({
-      buildId: launchOptions.buildId || launchOptions.id || '',
-      providerId,
-      folder: launchOptions.folder || '',
-      executable: launchOptions.executable || '',
-      version: launchOptions.version || launchOptions.gameVersion || '',
-    })
-    return {
-      opened: true,
-      path: direct.executable,
-      pid: direct.pid ?? null,
-      tracked: false,
-      visible: false,
-      autoPlay: false,
-      waitingForGame: false,
-      gameStarted: true,
-      direct: true,
-      version: launchOptions.version || '',
-      launcherError: handoff?.error || '',
-    }
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    return {
-      ...handoff,
-      error: `${handoff?.error || 'The community launcher could not be opened.'}\n\nVAULTED also could not start this downloaded season directly: ${reason}`,
-    }
-  }
+  // An online build is signed in by its community launcher, never by starting
+  // the raw exe: a bare client only reaches Epic's email/password screen. When
+  // the launcher cannot open, return its real error so the card stays honest
+  // instead of showing a login screen that can never reach the season.
+  return handoff
 }
 
 async function launchOnlineProvider(payload) {
@@ -9843,6 +9807,24 @@ function registerIpc() {
   ipcMain.handle('arc:provider-launcher-detect', (_event, providerId) =>
     providerLauncherStatus(providerId),
   )
+
+  // Step 1 may find a launcher at its documented install path before the
+  // player has ever imported it. Adopt and safety-scan it now so Play reads the
+  // same validated executable the card just reported as installed.
+  ipcMain.handle('arc:provider-launcher-adopt', async (_event, providerId) => {
+    const id = String(providerId || '').trim().toLowerCase()
+    if (!id) return { providerId: id, installed: false }
+    try {
+      const executable = await autoDiscoverCommunityLauncher(id)
+      return { providerId: id, installed: Boolean(executable) }
+    } catch (error) {
+      return {
+        providerId: id,
+        installed: false,
+        error: error instanceof Error ? error.message : String(error),
+      }
+    }
+  })
 
   ipcMain.handle('arc:launcher-auth-status', (_event, providerId) =>
     launcherAuthStatus(providerId),

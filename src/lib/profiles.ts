@@ -286,20 +286,20 @@ export function profileProviderLabelFor(build: Build, profiles: ProfilesFile): s
 
 export interface AppliedProfiles {
   builds: Build[]
-  installed: Record<string, boolean>
   changed: boolean
 }
 
 /** Applies every installed profile to its season card without touching other cards. */
 export function applyProfilesToBuilds(builds: Build[], profiles: ProfilesFile): AppliedProfiles {
-  const installed: Record<string, boolean> = {}
   let changed = false
 
   const next = builds.map((build) => {
     const profile = profileForBuild(profiles, build)
     if (!profile?.isInstalled || !profile.buildFolderPath) return build
 
-    installed[build.id] = true
+    // isInstalled is persisted state and can be stale after a folder or its
+    // client is removed. Paths are applied here; the disk check owns the
+    // installed map so a missing executable can never leave a card on Play.
     const folder = profile.buildFolderPath
     // Keep a downloader-discovered executable when the folder has not moved;
     // otherwise use the standard client location for this build root.
@@ -335,7 +335,7 @@ export function applyProfilesToBuilds(builds: Build[], profiles: ProfilesFile): 
     }
   })
 
-  return { builds: changed ? next : builds, installed, changed }
+  return { builds: changed ? next : builds, changed }
 }
 
 /**
@@ -399,11 +399,18 @@ export function withInstalledBuild(
   profiles: ProfilesFile,
   build: Build,
   folder = build.path,
-  options: { launcherProviderId?: string } = {},
+  options: { launcherProviderId?: string; clearLauncher?: boolean } = {},
 ): ProfilesFile {
   if (!folder) return profiles
   const key = profileKeyForBuild(build)
   const existing = profiles.builds[key]
+  const launcherProviderId = options.clearLauncher
+    ? undefined
+    : options.launcherProviderId ||
+      (existing &&
+        normalizeProfilePath(existing.buildFolderPath) === normalizeProfilePath(folder)
+        ? existing.launcherProviderId
+        : undefined)
   return {
     ...profiles,
     builds: {
@@ -417,12 +424,7 @@ export function withInstalledBuild(
         // replaced instead of leaving a stale path behind.
         executablePath: executableForInstalledFolder(existing, build, folder),
         providerLabel: existing?.providerLabel ?? '',
-        launcherProviderId:
-          options.launcherProviderId ||
-          (existing &&
-            normalizeProfilePath(existing.buildFolderPath) === normalizeProfilePath(folder)
-              ? existing.launcherProviderId
-              : undefined),
+        launcherProviderId: launcherProviderId || undefined,
         isInstalled: true,
         version: build.version || existing?.version,
         label: build.season.label,

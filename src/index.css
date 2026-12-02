@@ -55,6 +55,16 @@
   50% { transform: translate3d(0, -14px, 0) scale(1.03); }
 }
 
+@keyframes card-in {
+  from { opacity: 0; transform: translateY(18px) scale(0.975); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+
+@keyframes glow-drift {
+  0%, 100% { opacity: 0.45; transform: translate3d(0, 0, 0) scale(1); }
+  50% { opacity: 0.8; transform: translate3d(6px, -4px, 0) scale(1.04); }
+}
+
 @layer base {
   * {
     -webkit-tap-highlight-color: transparent;
@@ -93,6 +103,16 @@
     background: #232838;
     border-radius: 999px;
     border: 3px solid transparent;
+    background-clip: content-box;
+  }
+
+  .hub-scroll::-webkit-scrollbar {
+    width: 6px;
+  }
+
+  .hub-scroll::-webkit-scrollbar-thumb {
+    background: #2c2744;
+    border: 1px solid transparent;
     background-clip: content-box;
   }
 
@@ -318,5 +338,57 @@
   .shop-model-ring {
     width: 240px;
     height: 76px;
+  }
+}
+
+/* Launcher hub cards: a restrained lift + violet rim glow instead of a noisy
+   constant animation. Entrance still staggers per card via --card-delay. */
+.launcher-card {
+  animation: card-in 0.55s cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: var(--card-delay, 0ms);
+  transition:
+    transform 0.28s cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 0.28s ease,
+    box-shadow 0.28s ease;
+}
+
+.launcher-card::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(135deg, rgba(192, 132, 252, 0.22), transparent 38%, transparent 68%, rgba(34, 211, 238, 0.16));
+  transition: opacity 0.28s ease;
+  mask: linear-gradient(#000, #000) content-box, linear-gradient(#000, #000);
+  mask-composite: exclude;
+  padding: 1px;
+}
+
+.launcher-card:hover {
+  transform: translateY(-4px);
+  border-color: rgba(192, 132, 252, 0.3);
+  box-shadow:
+    0 22px 48px -24px rgba(0, 0, 0, 0.95),
+    0 0 34px -18px rgba(168, 85, 247, 0.75);
+}
+
+.launcher-card:hover::after {
+  opacity: 1;
+}
+
+.launcher-card-glow {
+  animation: glow-drift 8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .launcher-card,
+  .launcher-card-glow {
+    animation: none;
+  }
+
+  .launcher-card:hover {
+    transform: none;
   }
 }
