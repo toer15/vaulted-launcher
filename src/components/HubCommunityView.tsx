@@ -1,4 +1,15 @@
-import { ArrowRight, CheckCircle2, MessageCircle, Radio, ShieldCheck, Users } from 'lucide-react'
+import {
+  ArrowRight,
+  CheckCircle2,
+  Loader2,
+  MessageCircle,
+  Play,
+  Radio,
+  ShieldCheck,
+  Trash2,
+  Users,
+  X,
+} from 'lucide-react'
 import { cx } from '../lib/cx'
 import type { HubLauncher } from '../lib/launcherHub'
 import type { HubView } from '../lib/hubView'
@@ -8,6 +19,11 @@ interface HubCommunityViewProps {
   onDiscord: (launcher: HubLauncher) => void
   onNavigate: (view: HubView) => void
   onOpen: (launcher: HubLauncher) => void
+  onClose: (launcher: HubLauncher) => void
+  onDelete: (launcher: HubLauncher) => void
+  runningProviderIds: Set<string>
+  closingLauncherKey: string | null
+  deletingLauncherKey: string | null
 }
 
 export function HubCommunityView({
@@ -15,6 +31,11 @@ export function HubCommunityView({
   onDiscord,
   onNavigate,
   onOpen,
+  onClose,
+  onDelete,
+  runningProviderIds,
+  closingLauncherKey,
+  deletingLauncherKey,
 }: HubCommunityViewProps) {
   const communities = launchers.filter((launcher) => launcher.importable)
   const online = launchers.filter((launcher) => launcher.status === 'ONLINE')
@@ -88,7 +109,13 @@ export function HubCommunityView({
           </div>
 
           <div className="mt-3 grid grid-cols-2 gap-2.5 pb-5">
-            {communities.map((launcher) => (
+            {communities.map((launcher) => {
+              const isRunning = launcher.providerIds.some((providerId) =>
+                runningProviderIds.has(providerId),
+              )
+              const closing = closingLauncherKey === launcher.key
+              const deleting = deletingLauncherKey === launcher.key
+              return (
               <div
                 key={launcher.key}
                 className="group relative overflow-hidden rounded-2xl border border-white/[0.07] bg-[#101326]/82 p-3.5"
@@ -131,16 +158,52 @@ export function HubCommunityView({
                   </button>
                   <button
                     type="button"
-                    onClick={() => onOpen(launcher)}
-                    disabled={!launcher.installed}
-                    title={launcher.installed ? `Open ${launcher.name}` : 'Install or import this launcher first'}
-                    className="grid h-7 w-8 place-items-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-fog/55 transition-colors hover:border-emerald-300/30 hover:text-emerald-200 disabled:cursor-not-allowed disabled:text-fog/25"
+                    onClick={() => (isRunning ? onClose(launcher) : onOpen(launcher))}
+                    disabled={!launcher.installed || closing || deleting}
+                    title={
+                      !launcher.installed
+                        ? 'Install or import this launcher first'
+                        : isRunning
+                          ? `Close Launcher: ${launcher.name}`
+                          : `Start ${launcher.name}`
+                    }
+                    className={
+                      isRunning
+                        ? 'inline-flex h-7 items-center gap-1 rounded-lg border border-rose-400/25 bg-rose-500/15 px-2 text-[8px] font-bold text-rose-300 transition-colors hover:bg-rose-500/25 disabled:opacity-40'
+                        : launcher.installed
+                          ? 'inline-flex h-7 items-center gap-1 rounded-lg border border-white/[0.07] bg-white/[0.03] px-2 text-[8px] font-bold text-fog/55 transition-colors hover:border-emerald-300/30 hover:text-emerald-200 disabled:cursor-not-allowed disabled:text-fog/25'
+                          : 'grid h-7 w-8 place-items-center rounded-lg border border-white/[0.07] bg-white/[0.03] text-fog/55 transition-colors hover:border-emerald-300/30 hover:text-emerald-200 disabled:cursor-not-allowed disabled:text-fog/25'
+                    }
                   >
-                    <ArrowRight className="h-3 w-3" />
+                    {isRunning ? (
+                      <X className="h-3 w-3" strokeWidth={3} />
+                    ) : launcher.installed ? (
+                      <Play className="h-3 w-3 fill-current" />
+                    ) : (
+                      <ArrowRight className="h-3 w-3" />
+                    )}
+                    {launcher.installed && (isRunning ? 'Close' : 'Start')}
                   </button>
+                  {launcher.installed && (
+                    <button
+                      type="button"
+                      onClick={() => onDelete(launcher)}
+                      disabled={deleting || closing}
+                      title={`Delete ${launcher.name} and its downloaded seasons`}
+                      aria-label={`Delete ${launcher.name} and its downloaded seasons`}
+                      className="grid h-7 w-7 place-items-center rounded-lg border border-rose-400/20 bg-rose-500/10 text-rose-300 transition-colors hover:bg-rose-500/20 hover:text-rose-200 disabled:opacity-40"
+                    >
+                      {deleting ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3 w-3" />
+                      )}
+                    </button>
+                  )}
                 </div>
               </div>
-            ))}
+              )
+            })}
           </div>
         </div>
 

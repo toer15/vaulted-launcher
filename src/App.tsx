@@ -55,6 +55,7 @@ import {
   cleanupBuildStorage,
   closeBuildProcess,
   deleteBuild,
+  deleteLauncherLibraryBuild,
   adoptProviderLauncher,
   detectProviderLauncher,
   fetchProviderRuntimeStatus,
@@ -72,6 +73,7 @@ import {
   pickExistingBuildFolder,
   pickInstallDir,
   recordLauncherAccount,
+  removeProviderLauncher,
   sameBuildVersion,
   scanInstalledBuilds,
   scanLauncherAccounts,
@@ -215,6 +217,38 @@ function nativeMessage(message: string): string {
 }
 
 /** One sentence for the download toast about the season's other launcher. */
+function updateProviderSet(
+  current: Set<string>,
+  providerIds: string[],
+  active: boolean,
+): Set<string> {
+  const next = new Set(current)
+  for (const providerId of providerIds) {
+    if (!providerId) continue
+    if (active) next.add(providerId)
+    else next.delete(providerId)
+  }
+  return next
+}
+
+/** Installed seasons that belong to the launcher the player chose. */
+function seasonsForLauncher(
+  launcher: HubLauncher,
+  builds: Build[],
+  installed: Record<string, boolean>,
+): Build[] {
+  const providerIds = new Set(launcher.providerIds)
+  return builds.filter((build) => {
+    if (!installed[build.id] || build.placeholder) return false
+    // A build remembers the launcher whose library supplied it. Respect that
+    // exact owner so deleting launcher A never removes a shared season that
+    // was actually downloaded through launcher B.
+    if (build.launcherProviderId) return providerIds.has(build.launcherProviderId)
+    const providers = build.onlineProviders ?? (build.onlineProvider ? [build.onlineProvider] : [])
+    return providers.some((provider) => providerIds.has(provider.id))
+  })
+}
+
 function companionDownloadNote(companion?: CompanionDownloadResult): string {
   if (!companion) return ''
   if (companion.signInRequired) {
@@ -344,8 +378,12 @@ interface VerifyJob {
 }
 
 /** Only VAULTED-managed downloads can be checked against the builds root. */
-function isManagedBuild(build: Build): boolean {
-  return /vaulted launcher[\\/]+builds[\\/]/i.test(build.path)
+function isManagedBuild(build: Build, rootOverride?: string): boolean {
+  if (/vaulted launcher[\\/]+builds[\\/]/i.test(build.path)) return true
+  if (!rootOverride || !build.path) return false
+  const target = build.path.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  const root = rootOverride.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  return Boolean(root) && (target === root || target.startsWith(`${root}\\`))
 }
 
 function formatDuration(ms: number): string {
@@ -440,6 +478,12 @@ export default function App() {
   >({})
   const pausedDownloadIds = useRef(new Set<string>())
   const [deletingId, setDeletingId] = useState<string | null>(null)
+  const [hubRunningProviders, setHubRunningProviders] = useState<Set<string>>(
+    () => new Set(),
+  )
+  const [hubClosingKey, setHubClosingKey] = useState<string | null>(null)
+  const [hubDeletingKey, setHubDeletingKey] = useState<string | null>(null)
+  const launcherProviderGroupsRef = useRef<Record<string, string[]>>({})
   const [runningId, setRunningId] = useState<string | null>(null)
   // A season can be owned by an external launcher rather than a game process
   // that VAULTED spawned. Keep that session visible so it can be stopped from
@@ -745,6 +789,16 @@ export default function App() {
       ),
     [builds, hubInstalled, launcherDetections, runtimeProgress, seasonProviders],
   )
+  // Main reports a launcher exit under whichever alias it tracked. Keep every
+  // alias in a card tied to that card so an exit clears the whole red button.
+  useEffect(() => {
+    const groups: Record<string, string[]> = {}
+    for (const launcher of launcherCards) {
+      const ids = [...new Set([...launcher.providerIds, launcher.primaryProviderId])]
+      for (const providerId of ids) groups[providerId] = ids
+    }
+    launcherProviderGroupsRef.current = groups
+  }, [launcherCards])
   const launcherProviderIds = useMemo(
     () => Array.from(new Set(launcherCards.flatMap((launcher) => launcher.providerIds))),
     [launcherCards],
@@ -787,6 +841,24 @@ export default function App() {
   // status probe; it never runs or installs anything. A provider whose detector
   // is unavailable in the browser preview stays uninstalled instead of flashing
   // a false "Installed" badge.
+  // Launchers opened from the hub are tracked by main. Sync that state after a
+  // reload so a launcher that is still open gets its red Close Launcher button
+  // immediately instead of looking stopped.
+  useEffect(() => {
+    if (!native || !window.arc?.providerLauncherStatus) return
+    let cancelled = false
+    void window.arc
+      .providerLauncherStatus()
+      .then((rows) => {
+        if (cancelled || !Array.isArray(rows)) return
+        setHubRunningProviders(new Set(rows.map((row) => row.providerId)))
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [native])
+
   useEffect(() => {
     if (!native) return
     let cancelled = false
@@ -2086,6 +2158,10 @@ export default function App() {
   useEffect(() => {
     if (!native) return
     return subscribeProviderLauncherExit((payload) => {
+      const aliases = launcherProviderGroupsRef.current[payload.providerId] ?? [
+        payload.providerId,
+      ]
+      setHubRunningProviders((prev) => updateProviderSet(prev, aliases, false))
       const active = externalLauncherRef.current
       if (!active || active.providerId !== payload.providerId) return
       setExternalLauncher(null)
@@ -3878,10 +3954,17 @@ export default function App() {
         if (!result?.opened) {
           throw new Error(result?.error || `${launcher.name} could not be opened.`)
         }
+        setHubRunningProviders((prev) =>
+          updateProviderSet(
+            prev,
+            [providerId, ...launcher.providerIds, launcher.primaryProviderId],
+            true,
+          ),
+        )
         pushToast({
           tone: 'success',
           title: `${launcher.name} opened`,
-          description: 'Your launcher is in front of you. VAULTED stays in the background.',
+          description: 'Your launcher is in front of you. Use Close Launcher here when you are done.',
         })
       } catch (error) {
         pushToast({
@@ -3893,6 +3976,56 @@ export default function App() {
       }
     },
     [launcherDetections, pushToast, runtimeStatuses],
+  )
+
+  const handleHubClose = useCallback(
+    async (launcher: HubLauncher) => {
+      if (!window.arc?.stopProviderLauncher) {
+        pushToast({
+          tone: 'error',
+          title: 'Close Launcher needs the desktop app',
+          description: 'Run VAULTED on Windows to close your launchers.',
+        })
+        return
+      }
+      if (hubClosingKey) return
+      setHubClosingKey(launcher.key)
+      const providerIds = [
+        ...new Set([...launcher.providerIds, launcher.primaryProviderId]),
+      ]
+      let stopped = false
+      let failures = 0
+      try {
+        for (const providerId of providerIds) {
+          try {
+            if (await stopProviderLauncher(providerId)) stopped = true
+          } catch {
+            failures += 1
+          }
+        }
+        if (!stopped && failures > 0) {
+          throw new Error('The launcher process could not be closed.')
+        }
+        setHubRunningProviders((prev) => updateProviderSet(prev, providerIds, false))
+        pushToast({
+          tone: stopped ? 'success' : 'info',
+          title: stopped ? `${launcher.name} closed` : `${launcher.name} is already closed`,
+          description: stopped
+            ? 'The launcher was closed. Your downloaded seasons are still on this PC.'
+            : 'VAULTED found no running launcher process to close.',
+        })
+      } catch (error) {
+        pushToast({
+          tone: 'error',
+          title: `${launcher.name} could not close`,
+          description:
+            error instanceof Error ? error.message : 'Close the launcher from Windows and try again.',
+        })
+      } finally {
+        setHubClosingKey((current) => (current === launcher.key ? null : current))
+      }
+    },
+    [hubClosingKey, pushToast],
   )
 
   const handleHubImport = useCallback(
@@ -6785,6 +6918,44 @@ export default function App() {
     void runBuildVerification(build, { repair: true })
   }, [activeBuild, installed, profiles, pushToast, runBuildVerification])
 
+  /** Apply the library state after a build is deleted or unlinked. */
+  const clearBuildInstall = useCallback(
+    (build: Build) => {
+      setInstalled((prev) => ({ ...prev, [build.id]: false }))
+      forgetBuildProfile(build)
+      requestedDiskSizes.current.delete(build.path)
+      setDiskSizes((prev) => {
+        if (!build.path || prev[build.path] === undefined) return prev
+        const next = { ...prev }
+        delete next[build.path]
+        return next
+      })
+      setBuilds((prev) =>
+        prev.map((item) =>
+          item.id === build.id
+            ? {
+                ...item,
+                providerLabel: '',
+                launcherProviderId: undefined,
+                placeholder: true,
+                executable: '',
+                path: '',
+                folderName: 'Not downloaded',
+              }
+            : item,
+        ),
+      )
+      setPhase('idle')
+      setVerifyJobs((prev) => {
+        const next = { ...prev }
+        delete next[build.id]
+        return next
+      })
+      setLaunchFailure((current) => (current?.id === build.id ? null : current))
+    },
+    [forgetBuildProfile],
+  )
+
   const handleDeleteBuild = useCallback(async (target?: Build) => {
     const build = target ?? activeBuild
     if (!build || !installed[build.id] || deletingId) return
@@ -6810,29 +6981,7 @@ export default function App() {
         }
       }
 
-      setInstalled((prev) => ({ ...prev, [build.id]: false }))
-      forgetBuildProfile(build)
-      requestedDiskSizes.current.delete(build.path)
-      setDiskSizes((prev) => {
-        if (!build.path || prev[build.path] === undefined) return prev
-        const next = { ...prev }
-        delete next[build.path]
-        return next
-      })
-      setBuilds((prev) =>
-        prev.map((item) =>
-          item.id === build.id
-            ? { ...item, providerLabel: '', placeholder: true, executable: '', path: '', folderName: 'Not downloaded' }
-            : item,
-        ),
-      )
-      setPhase('idle')
-      setVerifyJobs((prev) => {
-        const next = { ...prev }
-        delete next[build.id]
-        return next
-      })
-      setLaunchFailure((current) => (current?.id === build.id ? null : current))
+      clearBuildInstall(build)
       pushToast({
         tone: 'success',
         title: managed ? 'Build uninstalled' : 'Removed from VAULTED',
@@ -6849,7 +6998,214 @@ export default function App() {
     } finally {
       setDeletingId(null)
     }
-  }, [activeBuild, deletingId, forgetBuildProfile, installed, pushToast])
+  }, [activeBuild, clearBuildInstall, deletingId, installed, pushToast])
+
+  const handleHubDelete = useCallback(
+    async (launcher: HubLauncher) => {
+      if (hubDeletingKey) return
+      if (!window.arc?.deleteProviderLauncher) {
+        pushToast({
+          tone: 'error',
+          title: 'Delete needs the desktop app',
+          description: 'Run VAULTED on Windows to remove downloaded launchers.',
+        })
+        return
+      }
+
+      const seasons = seasonsForLauncher(launcher, builds, installed)
+      // The selected install root is authoritative when it is custom; the
+      // legacy regex alone would misclassify those builds as launcher-library
+      // folders and leave their files behind.
+      const managedRoot = profiles.defaultBuildsRoot || buildsRoot || ''
+      const managedSeasons = seasons.filter((build) => isManagedBuild(build, managedRoot))
+      const linkedSeasons = seasons.filter((build) => !isManagedBuild(build, managedRoot))
+      // A linked build with a launcherProviderId is a folder the launcher's own
+      // verified library reports. Anything else is a player-linked folder, so
+      // VAULTED must only unlink it, never recursively delete it.
+      const librarySeasons = linkedSeasons.filter((build) => Boolean(build.launcherProviderId))
+      const customSeasons = linkedSeasons.filter((build) => !build.launcherProviderId)
+      const listed = seasons.slice(0, 8).map((build) => `• ${build.season.label}`)
+      if (seasons.length > 8) listed.push(`• …and ${seasons.length - 8} more`)
+      const prompt = [
+        `Delete ${launcher.name} from this PC?`,
+        '',
+        `This permanently removes the ${launcher.name} launcher installation and these downloaded seasons:`,
+        ...(listed.length > 0 ? listed : ['• No downloaded seasons found']),
+        ...(librarySeasons.length > 0
+          ? [
+              '',
+              `${librarySeasons.length} season folder${librarySeasons.length === 1 ? '' : 's'} inside ${launcher.name}'s own library will be removed from the launcher; VAULTED-owned folders are deleted, while folders you linked are kept.`,
+            ]
+          : []),
+        ...(customSeasons.length > 0
+          ? [
+              `${customSeasons.length} folder${customSeasons.length === 1 ? '' : 's'} you linked from outside a verified launcher library will be unlinked but kept.`,
+            ]
+          : []),
+        '',
+        'This cannot be undone.',
+      ].join('\n')
+      if (!window.confirm(prompt)) return
+
+      setHubDeletingKey(launcher.key)
+      const providerIds = [...new Set([...launcher.providerIds, launcher.primaryProviderId])]
+      try {
+        // Stop it first so Windows releases the executable and support files.
+        for (const providerId of providerIds) {
+          await stopProviderLauncher(providerId).catch(() => false)
+        }
+        setHubRunningProviders((prev) => updateProviderSet(prev, providerIds, false))
+        const removal = await removeProviderLauncher({ providerIds })
+        if (!removal.removed) {
+          const reason =
+            removal.failures[0]?.reason ||
+            'Windows would not remove the launcher. Close it and try again.'
+          pushToast({
+            tone: 'error',
+            title: `${launcher.name} could not be deleted`,
+            description: reason,
+          })
+          return
+        }
+
+        const failedSeasons: string[] = []
+        const failureReasons: string[] = []
+        let deletedSeasons = 0
+        let unlinkedSeasons = 0
+        for (const build of managedSeasons) {
+          try {
+            const result = await deleteBuild(build.id, build.path)
+            if (!result.deleted) {
+              failedSeasons.push(build.season.label)
+              failureReasons.push(
+                result.running
+                  ? 'A game client is still running, so its season folder stayed.'
+                  : 'VAULTED could not delete a downloaded season folder.',
+              )
+              continue
+            }
+            clearBuildInstall(build)
+            deletedSeasons += 1
+          } catch (error) {
+            failedSeasons.push(build.season.label)
+            failureReasons.push(
+              error instanceof Error ? error.message : 'A downloaded season could not be removed.',
+            )
+          }
+        }
+        for (const build of librarySeasons) {
+          try {
+            const result = await deleteLauncherLibraryBuild({
+              providerId: build.launcherProviderId || launcher.primaryProviderId,
+              folder: build.path,
+            })
+            if (!result.deleted) {
+              failedSeasons.push(build.season.label)
+              failureReasons.push(result.reason || 'The launcher library season could not be removed.')
+              continue
+            }
+            clearBuildInstall(build)
+            // A player-linked junction is removed from the launcher library
+            // while its target folder stays on disk. Report that truthfully.
+            if (result.keptTarget) unlinkedSeasons += 1
+            else deletedSeasons += 1
+          } catch (error) {
+            failedSeasons.push(build.season.label)
+            failureReasons.push(
+              error instanceof Error ? error.message : 'The launcher library season could not be removed.',
+            )
+          }
+        }
+        for (const build of customSeasons) {
+          clearBuildInstall(build)
+          unlinkedSeasons += 1
+        }
+
+        if (failedSeasons.length > 0) {
+          pushToast({
+            tone: 'error',
+            title: 'Launcher files removed, seasons stayed',
+            description: `Could not remove ${failedSeasons.join(', ')}. ${failureReasons[0] || 'Close the game client and try again.'} The launcher card stays so you can press Delete Launcher again.`,
+          })
+          return
+        }
+
+        const removedIds = new Set(providerIds)
+        setLauncherDetections((prev) => {
+          let changed = false
+          const next = { ...prev }
+          for (const providerId of removedIds) {
+            const detection = next[providerId]
+            if (!detection?.installed) continue
+            next[providerId] = { ...detection, installed: false }
+            changed = true
+          }
+          return changed ? next : prev
+        })
+        setRuntimeStatuses((prev) => {
+          let changed = false
+          const next = { ...prev }
+          for (const providerId of removedIds) {
+            const status = next[providerId]
+            if (!status?.installed) continue
+            next[providerId] = { ...status, installed: false }
+            changed = true
+          }
+          return changed ? next : prev
+        })
+        setRuntimeProgress((prev) => {
+          let changed = false
+          const next = { ...prev }
+          for (const providerId of removedIds) {
+            if (next[providerId] === undefined) continue
+            delete next[providerId]
+            changed = true
+          }
+          return changed ? next : prev
+        })
+        setLauncherImportError((prev) => {
+          let changed = false
+          const next = { ...prev }
+          for (const providerId of removedIds) {
+            if (next[providerId] === undefined) continue
+            delete next[providerId]
+            changed = true
+          }
+          return changed ? next : prev
+        })
+        setHubImportLauncher((current) => (current?.key === launcher.key ? null : current))
+
+        const launcherRemoved = removal.removedCount > 0
+        pushToast({
+          tone: 'success',
+          title: launcherRemoved ? `${launcher.name} deleted` : `${launcher.name} record cleared`,
+          description: [
+            launcherRemoved
+              ? 'The launcher installation was removed.'
+              : 'No launcher files remained; its stale installation record was cleared.',
+            deletedSeasons > 0
+              ? `${deletedSeasons} downloaded season${deletedSeasons === 1 ? '' : 's'} deleted.`
+              : '',
+            unlinkedSeasons > 0
+              ? `${unlinkedSeasons} linked season${unlinkedSeasons === 1 ? '' : 's'} removed from VAULTED; their folders were kept.`
+              : '',
+          ]
+            .filter(Boolean)
+            .join(' '),
+        })
+      } catch (error) {
+        pushToast({
+          tone: 'error',
+          title: `${launcher.name} could not be deleted`,
+          description:
+            error instanceof Error ? error.message : 'Close the launcher and try again.',
+        })
+      } finally {
+        setHubDeletingKey((current) => (current === launcher.key ? null : current))
+      }
+    },
+    [builds, buildsRoot, clearBuildInstall, hubDeletingKey, installed, profiles, pushToast],
+  )
 
   const handleOpenBuildFolder = useCallback(async (target?: Build) => {
     const folder = target?.path ?? activeBuild?.path
@@ -7102,9 +7458,14 @@ export default function App() {
               onNavigate={setView}
               onInstall={(launcher) => void handleHubInstall(launcher)}
               onOpen={(launcher) => void handleHubOpen(launcher)}
+              onClose={(launcher) => void handleHubClose(launcher)}
+              onDelete={(launcher) => void handleHubDelete(launcher)}
               onDiscord={(launcher) => void handleHubDiscord(launcher)}
               onJoinCommunity={(launcher) => void handleHubDiscord(launcher)}
               busyProviderIds={busyHubProviderIds}
+              runningProviderIds={hubRunningProviders}
+              closingLauncherKey={hubClosingKey}
+              deletingLauncherKey={hubDeletingKey}
             />
           ) : view === 'launchers' ? (
             <HubLaunchersView
@@ -7112,16 +7473,26 @@ export default function App() {
               busyProviderIds={busyHubProviderIds}
               onInstall={(launcher) => void handleHubInstall(launcher)}
               onOpen={(launcher) => void handleHubOpen(launcher)}
+              onClose={(launcher) => void handleHubClose(launcher)}
+              onDelete={(launcher) => void handleHubDelete(launcher)}
               onDiscord={(launcher) => void handleHubDiscord(launcher)}
+              runningProviderIds={hubRunningProviders}
+              closingLauncherKey={hubClosingKey}
+              deletingLauncherKey={hubDeletingKey}
             />
           ) : view === 'downloads' ? (
             <HubDownloadsView
               launchers={launcherCards}
               onNavigate={setView}
               onOpen={(launcher) => void handleHubOpen(launcher)}
+              onClose={(launcher) => void handleHubClose(launcher)}
+              onDelete={(launcher) => void handleHubDelete(launcher)}
               onDiscord={(launcher) => void handleHubDiscord(launcher)}
               onRetry={(launcher) => void handleHubInstall(launcher)}
               onImport={handleHubImport}
+              runningProviderIds={hubRunningProviders}
+              closingLauncherKey={hubClosingKey}
+              deletingLauncherKey={hubDeletingKey}
             />
           ) : view === 'library' ? (
             <HubLibraryView
@@ -7129,7 +7500,12 @@ export default function App() {
               onNavigate={setView}
               onInstall={(launcher) => void handleHubInstall(launcher)}
               onOpen={(launcher) => void handleHubOpen(launcher)}
+              onClose={(launcher) => void handleHubClose(launcher)}
+              onDelete={(launcher) => void handleHubDelete(launcher)}
               onDiscord={(launcher) => void handleHubDiscord(launcher)}
+              runningProviderIds={hubRunningProviders}
+              closingLauncherKey={hubClosingKey}
+              deletingLauncherKey={hubDeletingKey}
             />
           ) : view === 'community' ? (
             <HubCommunityView
@@ -7137,6 +7513,11 @@ export default function App() {
               onDiscord={(launcher) => void handleHubDiscord(launcher)}
               onNavigate={setView}
               onOpen={(launcher) => void handleHubOpen(launcher)}
+              onClose={(launcher) => void handleHubClose(launcher)}
+              onDelete={(launcher) => void handleHubDelete(launcher)}
+              runningProviderIds={hubRunningProviders}
+              closingLauncherKey={hubClosingKey}
+              deletingLauncherKey={hubDeletingKey}
             />
           ) : view === 'settings' ? (
             <div className="h-full min-h-0 overflow-y-auto pr-1">

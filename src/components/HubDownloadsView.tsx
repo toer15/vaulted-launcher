@@ -9,7 +9,9 @@ import {
   Play,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   Upload,
+  X,
 } from 'lucide-react'
 import { formatEtaClock, formatSpeed, formatTransferProgress } from '../lib/downloadSize'
 import type { HubLauncher } from '../lib/launcherHub'
@@ -19,18 +21,28 @@ interface HubDownloadsViewProps {
   launchers: HubLauncher[]
   onNavigate: (view: HubView) => void
   onOpen: (launcher: HubLauncher) => void
+  onClose: (launcher: HubLauncher) => void
+  onDelete: (launcher: HubLauncher) => void
   onDiscord: (launcher: HubLauncher) => void
   onRetry: (launcher: HubLauncher) => void
   onImport: (launcher: HubLauncher) => void
+  runningProviderIds: Set<string>
+  closingLauncherKey: string | null
+  deletingLauncherKey: string | null
 }
 
 export function HubDownloadsView({
   launchers,
   onNavigate,
   onOpen,
+  onClose,
+  onDelete,
   onDiscord,
   onRetry,
   onImport,
+  runningProviderIds,
+  closingLauncherKey,
+  deletingLauncherKey,
 }: HubDownloadsViewProps) {
   const active = launchers.filter((launcher) => launcher.progress && launcher.progress.phase !== 'done')
   const installed = launchers.filter((launcher) => launcher.installed)
@@ -200,7 +212,13 @@ export function HubDownloadsView({
           </div>
         ) : (
           <div className="mt-3 grid grid-cols-2 gap-2.5 xl:grid-cols-3">
-            {installed.map((launcher) => (
+            {installed.map((launcher) => {
+              const isRunning = launcher.providerIds.some((providerId) =>
+                runningProviderIds.has(providerId),
+              )
+              const closing = closingLauncherKey === launcher.key
+              const deleting = deletingLauncherKey === launcher.key
+              return (
               <div
                 key={launcher.key}
                 className="flex items-center gap-2.5 rounded-xl border border-white/[0.065] bg-[#101326]/80 p-3"
@@ -216,16 +234,27 @@ export function HubDownloadsView({
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[11px] font-semibold text-white">{launcher.name}</p>
                   <p className="flex items-center gap-1 text-[8px] text-emerald-300/75">
-                    <CheckCircle2 className="h-2.5 w-2.5" /> Installed
+                    <CheckCircle2 className="h-2.5 w-2.5" /> {isRunning ? 'Running' : 'Installed'}
                   </p>
                 </div>
                 <button
                   type="button"
-                  onClick={() => onOpen(launcher)}
-                  className="grid h-7 w-7 place-items-center rounded-lg bg-emerald-400/10 text-emerald-300 transition-colors hover:bg-emerald-400/20"
-                  aria-label={`Open ${launcher.name}`}
+                  onClick={() => (isRunning ? onClose(launcher) : onOpen(launcher))}
+                  disabled={closing || deleting}
+                  className={
+                    isRunning
+                      ? 'inline-flex h-7 items-center gap-1 rounded-lg bg-rose-500/20 px-2 text-[8px] font-bold text-rose-300 transition-colors hover:bg-rose-500/30 disabled:opacity-40'
+                      : 'inline-flex h-7 items-center gap-1 rounded-lg bg-emerald-400/10 px-2 text-[8px] font-bold text-emerald-300 transition-colors hover:bg-emerald-400/20 disabled:opacity-40'
+                  }
+                  aria-label={isRunning ? `Close Launcher: ${launcher.name}` : `Start Launcher: ${launcher.name}`}
+                  title={isRunning ? `Close Launcher: ${launcher.name}` : `Start Launcher: ${launcher.name}`}
                 >
-                  <Play className="h-3 w-3 fill-current" />
+                  {isRunning ? (
+                    <X className="h-3 w-3" strokeWidth={3} />
+                  ) : (
+                    <Play className="h-3 w-3 fill-current" />
+                  )}
+                  {isRunning ? 'Close' : 'Start'}
                 </button>
                 {launcher.discordUrl && (
                   <button
@@ -237,8 +266,23 @@ export function HubDownloadsView({
                     <MessageCircle className="h-3 w-3" />
                   </button>
                 )}
+                <button
+                  type="button"
+                  onClick={() => onDelete(launcher)}
+                  disabled={deleting || closing}
+                  className="grid h-7 w-7 place-items-center rounded-lg bg-rose-500/10 text-rose-300 transition-colors hover:bg-rose-500/20 hover:text-rose-200 disabled:opacity-40"
+                  aria-label={`Delete ${launcher.name} and its seasons`}
+                  title={`Delete ${launcher.name}`}
+                >
+                  {deleting ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Trash2 className="h-3 w-3" />
+                  )}
+                </button>
               </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </section>

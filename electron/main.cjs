@@ -98,6 +98,10 @@ const {
   installedExecutables,
   launchArguments,
 } = require('./providerRuntime.cjs')
+const {
+  removeLauncherLibraryBuild,
+  removeProviderLaunchers,
+} = require('./launcherRemoval.cjs')
 
 const { botFillPreferences } = require('./botFill.cjs')
 
@@ -495,6 +499,22 @@ function writeAppSettings(next) {
 
 function buildsRoot() {
   return readAppSettings().defaultInstallDir
+}
+
+/** Both saved roots can own a real season folder: settings.json drives cloud
+ * installs, while profiles.json remembers the player's chosen builds root. */
+function managedBuildRoots() {
+  const roots = new Set()
+  const fromSettings = buildsRoot()
+  if (typeof fromSettings === 'string' && fromSettings.trim()) {
+    roots.add(path.resolve(fromSettings.trim()))
+  }
+  const profiles = readProfilesFile()
+  const fromProfiles = profiles?.defaultBuildsRoot
+  if (typeof fromProfiles === 'string' && fromProfiles.trim()) {
+    roots.add(path.resolve(fromProfiles.trim()))
+  }
+  return [...roots]
 }
 
 const folderSizeCache = new Map()
@@ -9558,10 +9578,18 @@ function registerIpc() {
     }
     if (running.has(id) || downloads.has(id)) return { deleted: false, managed: true, running: true }
 
-    const root = path.resolve(buildsRoot())
     const target = path.resolve(payload.path)
-    const relative = path.relative(root, target)
-    if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    let root = ''
+    let relative = ''
+    for (const candidate of managedBuildRoots()) {
+      const next = path.relative(candidate, target)
+      if (next && !next.startsWith('..') && !path.isAbsolute(next)) {
+        root = candidate
+        relative = next
+        break
+      }
+    }
+    if (!root || !relative) {
       return { deleted: false, managed: false }
     }
 
@@ -9569,12 +9597,55 @@ function registerIpc() {
     // client), so deleting a nested executable also removes the archive.
     const topLevel = relative.split(path.sep)[0]
     const managedFolder = path.join(root, topLevel)
-    if (!managedFolder || path.dirname(managedFolder) !== root) return { deleted: false, managed: false }
+    if (!managedFolder || path.dirname(managedFolder) !== root) {
+      return { deleted: false, managed: false }
+    }
 
     await fs.promises.rm(managedFolder, { recursive: true, force: true, maxRetries: 3, retryDelay: 250 })
     folderSizeCache.delete(path.resolve(managedFolder))
     folderSizeCache.delete(path.resolve(payload.path))
     return { deleted: true, managed: true }
+  })
+
+  // A season downloaded inside a launcher's own library is not under VAULTED's
+  // builds root, so arc:delete-build refuses it. Resolve the folder against the
+  // launcher's verified library scan before deleting, which keeps this from
+  // becoming an arbitrary recursive-delete endpoint.
+  ipcMain.handle('arc:delete-launcher-library-build', async (_event, payload) => {
+    const providerId = String(payload?.providerId || '')
+      .trim()
+      .toLowerCase()
+    const folder = typeof payload?.folder === 'string' ? payload.folder.trim() : ''
+    const knownProviderIds = new Set(providerCatalog().map((entry) => entry.id))
+    if (
+      !providerId ||
+      !folder ||
+      (!knownProviderIds.has(providerId) &&
+        !knownProviderIds.has(providerLauncherAlias(providerId)))
+    ) {
+      return { deleted: false, reason: 'Unknown launcher season folder.' }
+    }
+    const target = path.resolve(folder)
+    const root = path.parse(target).root
+    if (!target || target === root) {
+      return { deleted: false, reason: 'VAULTED will not delete a drive root.' }
+    }
+    const providerIds = new Set([providerId, providerLauncherAlias(providerId)])
+    const linkRoot = process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, 'VAULTED', 'community-launchers', 'builds')
+      : ''
+    const ownedRoots = [
+      buildsRoot(),
+      process.env.APPDATA ? path.join(process.env.APPDATA, 'VAULTED Launcher', 'builds') : '',
+    ].filter(Boolean)
+    return removeLauncherLibraryBuild({
+      providerId,
+      folder,
+      providerIds,
+      entries: scanLauncherBuilds(),
+      linkRoot,
+      ownedRoots,
+    })
   })
 
   ipcMain.handle('arc:verify-build', (_event, payload) => verifyBuild(payload))
@@ -9788,6 +9859,78 @@ function registerIpc() {
   ipcMain.handle('arc:stop-provider-launcher', async (_event, providerId) => ({
     stopped: await closeCompanionLauncherForProvider(providerId),
   }))
+
+  // Permanently remove a downloaded launcher after the renderer has shown the
+  // player exactly which launcher and seasons will go. The renderer only sends
+  // provider ids; install paths are resolved from the bundled catalog here, so
+  // a compromised renderer cannot ask main to delete an arbitrary folder.
+  ipcMain.handle('arc:delete-provider-launcher', async (_event, payload) => {
+    const requested = Array.isArray(payload?.providerIds) ? payload.providerIds : []
+    const knownProviderIds = new Set(providerCatalog().map((entry) => entry.id))
+    const ids = [
+      ...new Set(
+        requested
+          .map((value) => String(value || '').trim().toLowerCase())
+          .filter((value) => /^[a-z0-9][a-z0-9-]{1,40}$/.test(value))
+          // Only a real provider (or a known season alias of one) may name a
+          // deletion target. This also keeps the VAULTED-owned
+          // community-launchers\builds junction container out of reach.
+          .filter(
+            (value) =>
+              value !== 'builds' &&
+              (knownProviderIds.has(value) || knownProviderIds.has(providerLauncherAlias(value))),
+          ),
+      ),
+    ].slice(0, 12)
+    if (ids.length === 0) {
+      return {
+        removed: false,
+        removedCount: 0,
+        removedByProvider: {},
+        failedCount: 1,
+        failures: [{ providerId: '', reason: 'Unknown launcher.' }],
+        cleanProviderIds: [],
+      }
+    }
+
+    const communityRoot = communityLauncherRoot()
+    const metadataById = {}
+    const executableById = {}
+    for (const id of ids) {
+      const alias = providerLauncherAlias(id)
+      // Omen stores its executable under `launcher`, not `runtime`; the shared
+      // resolver combines both catalog shapes so every downloadable launcher is
+      // actually removable.
+      metadataById[id] =
+        companionLauncherMetadata(id) ||
+        (alias !== id ? companionLauncherMetadata(alias) : null) ||
+        null
+      const record =
+        communityLauncherRecord(id, communityRoot) ||
+        (alias !== id ? communityLauncherRecord(alias, communityRoot) : null)
+      if (record?.executable) executableById[id] = record.executable
+      await closeCompanionLauncherForProvider(id)
+      if (alias !== id) await closeCompanionLauncherForProvider(alias)
+    }
+
+    const result = await removeProviderLaunchers({
+      providerIds: ids,
+      metadataById,
+      executableById,
+      communityRoot,
+      runtimeRoot: path.join(app.getPath('userData'), 'provider-runtimes'),
+      env: process.env,
+    })
+    // Only forget a record once every file we could identify was removed. A
+    // failed system-wide uninstall must keep reporting as installed so the
+    // player can retry it instead of VAULTED claiming a launcher is gone.
+    for (const id of result.cleanProviderIds) {
+      forgetCommunityLauncher(id, communityRoot)
+      const alias = providerLauncherAlias(id)
+      if (alias !== id) forgetCommunityLauncher(alias, communityRoot)
+    }
+    return result
+  })
 
   ipcMain.handle('arc:provider-runtime-status', (_event, providerId) =>
     providerRuntimeStatus(providerId),

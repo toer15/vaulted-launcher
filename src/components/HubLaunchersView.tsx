@@ -10,7 +10,12 @@ interface HubLaunchersViewProps {
   busyProviderIds: Set<string>
   onInstall: (launcher: HubLauncher) => void
   onOpen: (launcher: HubLauncher) => void
+  onClose: (launcher: HubLauncher) => void
+  onDelete: (launcher: HubLauncher) => void
   onDiscord: (launcher: HubLauncher) => void
+  runningProviderIds: Set<string>
+  closingLauncherKey: string | null
+  deletingLauncherKey: string | null
 }
 
 export function HubLaunchersView({
@@ -18,7 +23,12 @@ export function HubLaunchersView({
   busyProviderIds,
   onInstall,
   onOpen,
+  onClose,
+  onDelete,
   onDiscord,
+  runningProviderIds,
+  closingLauncherKey,
+  deletingLauncherKey,
 }: HubLaunchersViewProps) {
   const [filter, setFilter] = useState<HubFilter>('all')
   const [query, setQuery] = useState('')
@@ -92,8 +102,13 @@ export function HubLaunchersView({
               busyProviderIds.has(launcher.primaryProviderId) ||
               (launcher.runtimeProviderId ? busyProviderIds.has(launcher.runtimeProviderId) : false)
             }
+            running={launcher.providerIds.some((providerId) => runningProviderIds.has(providerId))}
+            closing={closingLauncherKey === launcher.key}
+            deleting={deletingLauncherKey === launcher.key}
             onInstall={onInstall}
             onOpen={onOpen}
+            onClose={onClose}
+            onDelete={onDelete}
             onDiscord={onDiscord}
           />
         ))}

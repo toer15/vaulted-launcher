@@ -13,8 +13,10 @@ import {
   Search,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Users,
   Wifi,
+  X,
 } from 'lucide-react'
 import heroArt from '../assets/hub/hero-rift.jpg'
 import { LauncherCard } from './LauncherCard'
@@ -31,9 +33,14 @@ interface HubHomeProps {
   onNavigate: (view: HubView) => void
   onInstall: (launcher: HubLauncher) => void
   onOpen: (launcher: HubLauncher) => void
+  onClose: (launcher: HubLauncher) => void
+  onDelete: (launcher: HubLauncher) => void
   onDiscord: (launcher: HubLauncher) => void
   onJoinCommunity: (launcher: HubLauncher) => void
   busyProviderIds: Set<string>
+  runningProviderIds: Set<string>
+  closingLauncherKey: string | null
+  deletingLauncherKey: string | null
 }
 
 function playerLabel(value: number): string {
@@ -46,9 +53,14 @@ export function HubHome({
   onNavigate,
   onInstall,
   onOpen,
+  onClose,
+  onDelete,
   onDiscord,
   onJoinCommunity,
   busyProviderIds,
+  runningProviderIds,
+  closingLauncherKey,
+  deletingLauncherKey,
 }: HubHomeProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<HubFilter>('all')
@@ -82,6 +94,8 @@ export function HubHome({
   const busy = (launcher: HubLauncher) =>
     busyProviderIds.has(launcher.primaryProviderId) ||
     (launcher.runtimeProviderId ? busyProviderIds.has(launcher.runtimeProviderId) : false)
+  const running = (launcher: HubLauncher) =>
+    launcher.providerIds.some((providerId) => runningProviderIds.has(providerId))
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden pr-0.5 2xl:grid 2xl:grid-cols-[minmax(0,1fr)_292px] 2xl:gap-4 2xl:overflow-hidden 2xl:pr-0">
@@ -212,8 +226,13 @@ export function HubHome({
                   key={launcher.key}
                   launcher={launcher}
                   busy={busy(launcher)}
+                  running={running(launcher)}
+                  closing={closingLauncherKey === launcher.key}
+                  deleting={deletingLauncherKey === launcher.key}
                   onInstall={onInstall}
                   onOpen={onOpen}
+                  onClose={onClose}
+                  onDelete={onDelete}
                   onDiscord={onDiscord}
                 />
               ))}
@@ -275,7 +294,11 @@ export function HubHome({
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-violet-200/70" />
               </button>
             )}
-            {installed.slice(0, 2).map((launcher) => (
+            {installed.slice(0, 2).map((launcher) => {
+              const isRunning = running(launcher)
+              const deleting = deletingLauncherKey === launcher.key
+              const closing = closingLauncherKey === launcher.key
+              return (
               <div
                 key={launcher.key}
                 className="group relative overflow-hidden rounded-2xl border border-white/[0.07] bg-[#101326]/88 p-3.5"
@@ -297,19 +320,34 @@ export function HubHome({
                     <p className="truncate text-[12.5px] font-bold text-white">{launcher.name}</p>
                     <p className="truncate text-[9px] text-fog/55">{launcher.supportLine}</p>
                   </div>
-                  <span className="ml-auto flex items-center gap-1 rounded-full border border-emerald-400/20 bg-emerald-400/[0.07] px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-[0.08em] text-emerald-300">
-                    <CheckCircle2 className="h-2.5 w-2.5" />
-                    Installed
+                  <span
+                    className={
+                      isRunning
+                        ? 'ml-auto flex items-center gap-1 rounded-full border border-rose-400/25 bg-rose-500/10 px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-[0.08em] text-rose-300'
+                        : 'ml-auto flex items-center gap-1 rounded-full border border-emerald-400/20 bg-emerald-400/[0.07] px-1.5 py-0.5 text-[8px] font-semibold uppercase tracking-[0.08em] text-emerald-300'
+                    }
+                  >
+                    {isRunning ? <X className="h-2.5 w-2.5" /> : <CheckCircle2 className="h-2.5 w-2.5" />}
+                    {isRunning ? 'Running' : 'Installed'}
                   </span>
                 </div>
                 <div className="relative mt-3 flex gap-1.5">
                   <button
                     type="button"
-                    onClick={() => onOpen(launcher)}
-                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-400/15 px-2 py-1.5 text-[9.5px] font-bold text-emerald-200 transition-colors hover:bg-emerald-400/25"
+                    onClick={() => (isRunning ? onClose(launcher) : onOpen(launcher))}
+                    disabled={closing || deleting}
+                    className={
+                      isRunning
+                        ? 'inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-rose-500/20 px-2 py-1.5 text-[9.5px] font-bold text-rose-200 transition-colors hover:bg-rose-500/30 disabled:opacity-50'
+                        : 'inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-emerald-400/15 px-2 py-1.5 text-[9.5px] font-bold text-emerald-200 transition-colors hover:bg-emerald-400/25 disabled:opacity-50'
+                    }
                   >
-                    <Play className="h-3 w-3 fill-current" />
-                    Launch
+                    {isRunning ? (
+                      <X className="h-3 w-3" strokeWidth={3} />
+                    ) : (
+                      <Play className="h-3 w-3 fill-current" />
+                    )}
+                    {closing ? 'Closing…' : isRunning ? 'Close Launcher' : 'Start Launcher'}
                   </button>
                   <button
                     type="button"
@@ -320,9 +358,20 @@ export function HubHome({
                   >
                     <MessageCircle className="h-3 w-3" />
                   </button>
+                  <button
+                    type="button"
+                    onClick={() => onDelete(launcher)}
+                    disabled={deleting || closing}
+                    className="grid h-7 w-7 place-items-center rounded-lg border border-rose-400/20 bg-rose-500/10 text-rose-300 transition-colors hover:bg-rose-500/20 hover:text-rose-200 disabled:opacity-40"
+                    aria-label={`Delete ${launcher.name} and its seasons`}
+                    title={`Delete ${launcher.name}`}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
                 </div>
               </div>
-            ))}
+              )
+            })}
             <div className="relative overflow-hidden rounded-2xl border border-fuchsia-400/20 bg-[linear-gradient(125deg,rgba(88,28,135,0.65),rgba(19,23,42,0.92))] p-3.5">
               <div className="absolute -right-3 -top-4 text-[54px] font-black italic leading-none text-white/[0.06]">
                 V

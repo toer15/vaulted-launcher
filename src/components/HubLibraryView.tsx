@@ -8,7 +8,12 @@ interface HubLibraryViewProps {
   onNavigate: (view: HubView) => void
   onInstall: (launcher: HubLauncher) => void
   onOpen: (launcher: HubLauncher) => void
+  onClose: (launcher: HubLauncher) => void
+  onDelete: (launcher: HubLauncher) => void
   onDiscord: (launcher: HubLauncher) => void
+  runningProviderIds: Set<string>
+  closingLauncherKey: string | null
+  deletingLauncherKey: string | null
 }
 
 export function HubLibraryView({
@@ -16,7 +21,12 @@ export function HubLibraryView({
   onNavigate,
   onInstall,
   onOpen,
+  onClose,
+  onDelete,
   onDiscord,
+  runningProviderIds,
+  closingLauncherKey,
+  deletingLauncherKey,
 }: HubLibraryViewProps) {
   const installed = launchers.filter((launcher) => launcher.installed)
 
@@ -69,8 +79,13 @@ export function HubLibraryView({
               <LauncherCard
                 key={launcher.key}
                 launcher={launcher}
+                running={launcher.providerIds.some((providerId) => runningProviderIds.has(providerId))}
+                closing={closingLauncherKey === launcher.key}
+                deleting={deletingLauncherKey === launcher.key}
                 onInstall={onInstall}
                 onOpen={onOpen}
+                onClose={onClose}
+                onDelete={onDelete}
                 onDiscord={onDiscord}
               />
             ))}

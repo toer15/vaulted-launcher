@@ -22,6 +22,15 @@ export interface ProviderLauncherStatus {
   startedAt: string
 }
 
+export interface ProviderLauncherRemoval {
+  removed: boolean
+  removedCount: number
+  removedByProvider: Record<string, number>
+  failedCount: number
+  failures: Array<{ providerId: string; reason: string }>
+  cleanProviderIds: string[]
+}
+
 /**
  * A season folder found in a companion launcher's own library. The provider is
  * the launcher that supplied the folder, so Play can reopen that launcher
@@ -406,6 +415,11 @@ export interface LauncherBridge {
     buildId?: string
   }): Promise<ProviderSyncResult>
   deleteBuild?(payload: { id: string; path: string }): Promise<{ deleted: boolean; managed: boolean; running?: boolean }>
+  /** delete a season folder that a launcher's own library lists */
+  deleteLauncherLibraryBuild?(payload: {
+    providerId: string
+    folder: string
+  }): Promise<{ deleted: boolean; reason?: string; keptTarget?: boolean }>
   cleanupBuildStorage?(): Promise<{ folders: string[]; freedBytes: number; removed: string[] }>
   verifyBuild?(payload: { id: string; path: string; executable: string }): Promise<BuildVerifyReport>
   /** Auto-Fix scan/repair for a downloaded season */
@@ -625,6 +639,9 @@ export interface LauncherBridge {
     inviteUrl?: string
   }>
   stopProviderLauncher?(providerId: string): Promise<{ stopped: boolean }>
+  deleteProviderLauncher?(payload: {
+    providerIds: string[]
+  }): Promise<ProviderLauncherRemoval>
   providerLauncherStatus?(): Promise<ProviderLauncherStatus[]>
   providerRuntimeStatus?(providerId: string): Promise<ProviderRuntimeStatus | null>
   installProviderRuntime?(providerId: string): Promise<{
@@ -1140,6 +1157,34 @@ export async function stopProviderLauncher(providerId: string): Promise<boolean>
   try {
     const result = await window.arc.stopProviderLauncher(providerId)
     return result?.stopped === true
+  } catch (error) {
+    throw cleanIpcError(error)
+  }
+}
+
+/** Remove the selected launcher files and VAULTED's installer cache in main. */
+export async function deleteLauncherLibraryBuild(payload: {
+  providerId: string
+  folder: string
+}): Promise<{ deleted: boolean; reason?: string; keptTarget?: boolean }> {
+  if (!window.arc?.deleteLauncherLibraryBuild) {
+    throw new Error('Launcher season deletion needs the VAULTED desktop app.')
+  }
+  try {
+    return await window.arc.deleteLauncherLibraryBuild(payload)
+  } catch (error) {
+    throw cleanIpcError(error)
+  }
+}
+
+export async function removeProviderLauncher(payload: {
+  providerIds: string[]
+}): Promise<ProviderLauncherRemoval> {
+  if (!window.arc?.deleteProviderLauncher) {
+    throw new Error('Launcher deletion needs the VAULTED desktop app.')
+  }
+  try {
+    return await window.arc.deleteProviderLauncher(payload)
   } catch (error) {
     throw cleanIpcError(error)
   }

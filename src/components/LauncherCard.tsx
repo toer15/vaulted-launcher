@@ -1,5 +1,5 @@
 import type { CSSProperties } from 'react'
-import { Download, ExternalLink, Loader2, MessageCircle, Play, ShieldCheck } from 'lucide-react'
+import { Download, ExternalLink, Loader2, MessageCircle, Play, ShieldCheck, Trash2, X } from 'lucide-react'
 import { seasonImageFor } from '../lib/art'
 import { cx } from '../lib/cx'
 import { formatEtaClock, formatSpeed, formatTransferProgress } from '../lib/downloadSize'
@@ -8,12 +8,28 @@ import type { HubLauncher } from '../lib/launcherHub'
 interface LauncherCardProps {
   launcher: HubLauncher
   busy?: boolean
+  running?: boolean
+  closing?: boolean
+  deleting?: boolean
   onInstall: (launcher: HubLauncher) => void
   onOpen: (launcher: HubLauncher) => void
+  onClose: (launcher: HubLauncher) => void
+  onDelete: (launcher: HubLauncher) => void
   onDiscord: (launcher: HubLauncher) => void
 }
 
-export function LauncherCard({ launcher, busy = false, onInstall, onOpen, onDiscord }: LauncherCardProps) {
+export function LauncherCard({
+  launcher,
+  busy = false,
+  running = false,
+  closing = false,
+  deleting = false,
+  onInstall,
+  onOpen,
+  onClose,
+  onDelete,
+  onDiscord,
+}: LauncherCardProps) {
   const art = seasonImageFor(launcher.season)
   const progress = launcher.progress
   const downloading =
@@ -31,11 +47,13 @@ export function LauncherCard({ launcher, busy = false, onInstall, onOpen, onDisc
           : 'Preparing…'
     : null
   const canOpen = launcher.installed
+  const canDelete = canOpen || progress?.phase === 'error'
   const canInstall = Boolean(launcher.runtime?.downloadUrl || launcher.runtime?.versionUrl)
-  const actionBusy = busy || downloading
+  const actionBusy = busy || downloading || closing || deleting
 
   const primary = () => {
-    if (canOpen) onOpen(launcher)
+    if (running) onClose(launcher)
+    else if (canOpen) onOpen(launcher)
     else if (canInstall) onInstall(launcher)
     else onDiscord(launcher)
   }
@@ -106,7 +124,7 @@ export function LauncherCard({ launcher, busy = false, onInstall, onOpen, onDisc
                     : 'bg-cyan-300',
             )}
           />
-          {launcher.installed ? 'Installed' : launcher.status}
+          {launcher.installed ? (running ? 'Running' : 'Installed') : launcher.status}
         </span>
       </div>
 
@@ -176,13 +194,18 @@ export function LauncherCard({ launcher, busy = false, onInstall, onOpen, onDisc
               'inline-flex min-w-0 flex-1 items-center justify-center gap-1 rounded-[9px] px-1 py-2 text-[8px] font-bold transition-all duration-300',
               actionBusy
                 ? 'cursor-wait bg-white/[0.07] text-fog/70'
-                : canOpen
-                  ? 'bg-gradient-to-r from-emerald-500 to-emerald-400 text-[#05100c] shadow-[0_8px_22px_-10px_rgba(52,211,153,0.9)] hover:brightness-110'
-                  : 'bg-gradient-to-r from-violet-600 via-violet-500 to-fuchsia-500 text-white shadow-[0_8px_24px_-10px_rgba(168,85,247,0.95)] hover:brightness-110',
+                : running
+                  ? 'bg-gradient-to-r from-rose-600 to-red-500 text-white shadow-[0_8px_22px_-10px_rgba(244,63,94,0.9)] hover:brightness-110'
+                  : canOpen
+                    ? 'bg-gradient-to-r from-emerald-500 to-emerald-400 text-[#05100c] shadow-[0_8px_22px_-10px_rgba(52,211,153,0.9)] hover:brightness-110'
+                    : 'bg-gradient-to-r from-violet-600 via-violet-500 to-fuchsia-500 text-white shadow-[0_8px_24px_-10px_rgba(168,85,247,0.95)] hover:brightness-110',
             )}
+            title={running ? `Close ${launcher.name}` : undefined}
           >
             {actionBusy ? (
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : running ? (
+              <X className="h-3.5 w-3.5" strokeWidth={3} />
             ) : canOpen ? (
               <Play className="h-3.5 w-3.5 fill-current" />
             ) : canInstall ? (
@@ -192,12 +215,18 @@ export function LauncherCard({ launcher, busy = false, onInstall, onOpen, onDisc
             )}
             <span className="whitespace-normal text-center leading-[1.05]">
               {actionBusy
-                ? 'Downloading…'
-                : canOpen
-                  ? 'Open Launcher'
-                  : canInstall
-                    ? 'Download Launcher'
-                    : 'Join Discord'}
+                ? closing
+                  ? 'Closing…'
+                  : deleting
+                    ? 'Deleting…'
+                    : 'Downloading…'
+                : running
+                  ? 'Close Launcher'
+                  : canOpen
+                    ? 'Start Launcher'
+                    : canInstall
+                      ? 'Download Launcher'
+                      : 'Join Discord'}
             </span>
           </button>
           <button
@@ -218,6 +247,27 @@ export function LauncherCard({ launcher, busy = false, onInstall, onOpen, onDisc
             {!launcher.discordUrl && <ExternalLink className="h-2 w-2 opacity-40" />}
           </button>
         </div>
+        {canDelete && (
+          <button
+            type="button"
+            onClick={() => onDelete(launcher)}
+            disabled={actionBusy}
+            title={`Delete ${launcher.name} and its downloaded seasons`}
+            className={cx(
+              'mt-1.5 inline-flex w-full items-center justify-center gap-1 rounded-[8px] border px-1.5 py-1 text-[8px] font-bold transition-colors',
+              actionBusy
+                ? 'cursor-wait border-white/[0.06] bg-white/[0.025] text-fog/30'
+                : 'border-rose-400/20 bg-rose-500/[0.07] text-rose-200/80 hover:border-rose-400/40 hover:bg-rose-500/[0.15] hover:text-rose-100',
+            )}
+          >
+            {deleting ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <Trash2 className="h-3 w-3" />
+            )}
+            {deleting ? 'Deleting launcher…' : 'Delete Launcher'}
+          </button>
+        )}
       </div>
     </article>
   )

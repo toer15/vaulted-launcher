@@ -94,6 +94,8 @@ contextBridge.exposeInMainWorld('arc', {
   setPublicAddress: (value) => ipcRenderer.invoke('arc:set-public-address', value),
   scanBuilds: (roots) => ipcRenderer.invoke('arc:scan-builds', roots),
   scanLauncherBuilds: () => ipcRenderer.invoke('arc:scan-launcher-builds'),
+  deleteLauncherLibraryBuild: (payload) =>
+    ipcRenderer.invoke('arc:delete-launcher-library-build', payload),
   syncInventory: (payload) => ipcRenderer.invoke('arc:sync-inventory', payload),
   accountSession: {
     read: () => ipcRenderer.invoke('arc:account-session-read'),
@@ -110,6 +112,8 @@ contextBridge.exposeInMainWorld('arc', {
     ipcRenderer.invoke('arc:open-provider-launcher', providerId, options),
   stopProviderLauncher: (providerId) =>
     ipcRenderer.invoke('arc:stop-provider-launcher', providerId),
+  deleteProviderLauncher: (payload) =>
+    ipcRenderer.invoke('arc:delete-provider-launcher', payload),
   providerLauncherStatus: () => ipcRenderer.invoke('arc:provider-launcher-status'),
   providerRuntimeStatus: (providerId) =>
     ipcRenderer.invoke('arc:provider-runtime-status', providerId),
