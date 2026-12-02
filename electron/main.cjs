@@ -42,12 +42,10 @@ const { isOptionalVerifyIssue, removeLooseFiles, scanLooseFiles } = require('./a
 const { writeSavedBuild } = require('./rebootLauncher.cjs')
 const {
   clickCompanionPlayButton,
+  ensureCompanionLauncherVisible,
   findCompanionWindowPid,
-  hideCompanionLauncher,
   isCompanionLauncherVisible,
   showCompanionLauncher,
-  showCompanionLauncherOffscreen,
-  warmCompanionLauncherWindow,
 } = require('./companionAutomation.cjs')
 const { fetchProviderLiveStatuses } = require('./providerStatus.cjs')
 const { detectBuildVersion } = require('./buildVersion.cjs')
@@ -65,7 +63,6 @@ const {
 } = require('./communityLauncher.cjs')
 const { planProviderOverlay, selectProviderArchiveSource } = require('./providerArchive.cjs')
 const { inviteCode, verifyDiscordCommunity } = require('./discordGate.cjs')
-const { startHiddenWindowWatcher } = require('./hiddenWindows.cjs')
 const {
   allocateLauncherDebugPort,
   evaluateOnPage,
@@ -146,8 +143,6 @@ const downloads = new Map()
 const extractions = new Map()
 /** providerId -> signed external launcher spawned by VAULTED */
 const providerLaunchers = new Map()
-/** providerId -> interval that keeps that launcher's window hidden */
-const companionWindowHiders = new Map()
 /**
  * providerId -> launcher VAULTED opened after a season download so the
  * project's own prepare/download step starts automatically. Play reveals this
@@ -160,33 +155,6 @@ const companionPlayRuns = new Map()
 /** providerId -> build id of the season Play is starting right now. */
 const companionBuildIds = new Map()
 
-/**
- * Keep a companion launcher invisible for its whole session: immediately after
- * spawn, then twice a second in case Flutter recreates or restores its window
- * when the game starts. The player must only ever see VAULTED and Fortnite.
- */
-function startCompanionWindowHider(providerId, pid) {
-  const id = String(providerId || '').trim().toLowerCase()
-  if (!id || !pid) return null
-  stopCompanionWindowHider(id)
-  const state = { pid, timer: null }
-  const hide = () => {
-    void hideCompanionLauncher(pid)
-  }
-  hide()
-  state.timer = setInterval(hide, 500)
-  state.timer.unref?.()
-  companionWindowHiders.set(id, state)
-  return state
-}
-
-function stopCompanionWindowHider(providerId) {
-  const id = String(providerId || '').trim().toLowerCase()
-  const state = companionWindowHiders.get(id)
-  if (!state) return
-  if (state.timer) clearInterval(state.timer)
-  companionWindowHiders.delete(id)
-}
 /** providerId -> live game-session monitor for that merged companion launcher */
 const companionMonitors = new Map()
 /** providerId -> auth heartbeat that keeps the launched session alive */
@@ -631,6 +599,8 @@ const {
   isClientExecutableName,
   findPrimaryExecutable,
   findExecutable,
+  folderForExecutable,
+  resolveBuildFolder,
 } = require('./buildExecutable.cjs')
 
 /** Every process image a Fortnite session can leave behind on Windows. Stop
@@ -825,11 +795,6 @@ async function importSeasonArchive(options = {}) {
   return { ok: true, executable, root, archive: archivePath }
 }
 
-/** strips the standard "...\FortniteGame\Binaries\Win64\exe" tail to get the build root */
-function folderForExecutable(executable) {
-  const match = executable.match(/^(.*?)[\\/]FortniteGame[\\/]Binaries[\\/]Win64[\\/][^\\/]+$/i)
-  return match ? match[1] : path.dirname(executable)
-}
 
 /** A folder named by season id, version, or CL number is a build candidate. */
 function looksLikeSeasonBuildFolder(name) {
@@ -2944,14 +2909,14 @@ function beginCompanionGameWatch({ providerId, launcherPid, launcherNames = [], 
         await delay(800)
         running = await processPidsByImage([CLIENT_EXE, 'oAC.exe'])
         if (running.length === 0) {
-          await hideCompanionLauncher(launcher)
+          await ensureCompanionLauncherVisible(launcher, { attempts: 30, waitMs: 250 })
           const play = await clickCompanionPlayButton(launcher)
           if (!play.clicked) {
             // A bootstrapper can hand off to a second launcher process.
             const current = await processPidsByImage(launcherNames)
             if (current.length > 0) {
               launcher = current[0]
-              startCompanionWindowHider(id, launcher)
+              await ensureCompanionLauncherVisible(launcher, { attempts: 30, waitMs: 250 })
               await clickCompanionPlayButton(launcher)
             }
           }
@@ -2999,10 +2964,9 @@ function beginCompanionGameWatch({ providerId, launcherPid, launcherNames = [], 
 
 /**
  * Point the companion launcher at VAULTED's exact downloaded folder and press
- * its own Play. It runs while the launcher stays hidden. Only a one-time
- * account gate reveals that exact window; a missing library entry and every
- * update are handled invisibly or reported, never by opening the launcher over
- * the game. Once the launcher accepts the build it is hidden again.
+ * its own Play. The launcher stays visible for the whole session: it is the
+ * window the player opened, and a missing library entry, update or account gate
+ * is handled or reported there instead of hiding it behind the game.
  */
 const COMPANION_PLAY_TIMEOUT_MS = 10 * 60_000
 
@@ -3021,35 +2985,22 @@ function beginCompanionAutoPlay({
   if (!id || !folder || !Number.isInteger(pid) || pid <= 0) return null
   const token = Symbol(id)
   companionPlayRuns.set(id, token)
-  // Keep the launch path's periodic hider active. It is stopped only for the
-  // one legitimate account reveal or an off-screen UIA click, then restored on
-  // every non-sign-in exit so a hidden launcher cannot be left shown.
+  // This flow drives the launcher's own controls but never closes its window.
+  // If the launcher restored a hidden or minimised window while starting the
+  // game, put it back on screen; otherwise leave the player's window alone.
   void (async () => {
-    // Await the initial hide before a sign-in reveal can run; otherwise the
-    // hide PowerShell can land after the reveal and leave Eon invisible.
-    await hideCompanionLauncher(pid)
+    await ensureCompanionLauncherVisible(pid, { attempts: 30, waitMs: 250 })
     let revealed = false
-    let warmed = false
     let importAttempts = 0
     let unsupportedAttempts = 0
     let attentionNotified = false
-    const hideAndWatch = async () => {
-      await hideCompanionLauncher(pid)
-      startCompanionWindowHider(id, pid)
+    const keepVisible = async () => {
+      await ensureCompanionLauncherVisible(pid, { attempts: 30, waitMs: 250 })
     }
     const revealLauncher = async (options = {}) => {
-      stopCompanionWindowHider(id)
-      if (!warmed) {
-        warmed = await warmCompanionLauncherWindow(pid, {
-          width: 1200,
-          height: 800,
-          attempts: 8,
-          waitMs: 350,
-        })
-      }
-      const shown = await showCompanionLauncher(pid, options)
-      if (!shown) startCompanionWindowHider(id, pid)
-      return shown
+      // Reveal first, not after a 1.8s warm-up: the player is waiting on this
+      // click and a visible window that paints a moment later is correct.
+      return showCompanionLauncher(pid, options)
     }
     /** A never-signed-in launcher may have no DevTools page to read. */
     const signedOut = async () => {
@@ -3070,15 +3021,14 @@ function beginCompanionAutoPlay({
       if (companionPlayRuns.get(id) !== token) return
       const probe = await fortniteClientProbe()
       if (probe.running === true) {
-        await hideCompanionLauncher(pid)
+        await keepVisible()
         return
       }
       if (!processAlive(pid) && launcherNames.length > 0) {
         const current = await processPidsByImage(launcherNames)
         if (current.length > 0) {
           pid = current[0]
-          warmed = false
-          startCompanionWindowHider(id, pid)
+          await keepVisible()
         }
       }
       const result = await playCompanionBuild({
@@ -3093,8 +3043,7 @@ function beginCompanionAutoPlay({
         pageTimeoutMs: 3_000,
       })
       if (result?.status === 'played' || result?.status === 'clicked') {
-        await hideCompanionLauncher(pid)
-        startCompanionWindowHider(id, pid)
+        await keepVisible()
         return
       }
       if (result?.status === 'reload') {
@@ -3106,25 +3055,22 @@ function beginCompanionAutoPlay({
         // the one-time sign-in immediately instead of waiting for the WebView's
         // accessibility tree to finish rendering on a fresh launch.
         if (id === 'eon' && result.signedIn === false) {
-          // Keep the sign-in window on screen on every pass. A late in-flight
-          // hide (early spawn hider or download hider) can land just after the
-          // first reveal; re-showing each pass makes that harmless. Re-entering
-          // the off-screen UIA click here would hide it again instead.
-          revealed = (await revealLauncher({ attempts: 8, waitMs: 500 })) || revealed
+          // Keep the sign-in window on screen on every pass. A late window
+          // restore from the launcher itself can land just after the first
+          // reveal; re-showing each pass makes that harmless.
+          revealed = (await revealLauncher({ attempts: 30, waitMs: 500 })) || revealed
           await delay(2_500)
           continue
         }
-        // Eon builds no UI Automation tree while hidden, so keep the window
-        // off-screen and shown for the UIA Play click; the player sees nothing.
-        // The periodic hider would undo that within a second, so it is paused
-        // only for this click and restored before any other path continues.
+        // Eon builds its UI Automation tree only after the window is rendered.
+        // Keep the real window open for the UIA Play click; the player should
+        // see the launcher they asked for, not a hidden helper process.
         if (id === 'eon' && !revealed) {
-          stopCompanionWindowHider(id)
-          await showCompanionLauncherOffscreen(pid)
+          await ensureCompanionLauncherVisible(pid, { attempts: 6, waitMs: 250 })
         }
         const click = await clickNativeLaunchButton(pid, { pattern: 'launch|play|start' })
         if (click.clicked) {
-          await hideAndWatch()
+          await keepVisible()
           return
         }
         if (click.reason === 'needs-sign-in' && !revealed) {
@@ -3132,20 +3078,18 @@ function beginCompanionAutoPlay({
           await delay(2_500)
           continue
         }
-        // The click may have moved the window off-screen; put the launcher back
-        // under the hider before the generic path retries the page.
-        await hideAndWatch()
+        // The click may have changed the window state; make sure the launcher
+        // is still visible before the generic path retries the page.
+        await keepVisible()
       }
       if (result?.status === 'unsupported') {
         // A launcher that started without a DevTools endpoint can still be
-        // driven by its native Play button while its window sits off every
-        // monitor. Never put the launcher on screen just because the bridge is
-        // missing; only a real account gate is allowed to reveal it.
-        stopCompanionWindowHider(id)
-        await showCompanionLauncherOffscreen(pid)
+        // driven by its native Play button. Its window stays open on screen,
+        // exactly like every other launch route.
+        await ensureCompanionLauncherVisible(pid, { attempts: 6, waitMs: 250 })
         const click = await clickNativeLaunchButton(pid, { pattern: 'play|launch|start' })
         if (click.clicked) {
-          await hideAndWatch()
+          await keepVisible()
           return
         }
         const needsSignIn =
@@ -3169,11 +3113,11 @@ function beginCompanionAutoPlay({
             message: 'The launcher did not expose a Play action. Finish its one-time setup, then press Play again.',
           })
         }
-        // A cold WebView can miss the first page probe. Hide it again and let
-        // the loop retry a few times instead of leaving the card on Starting
-        // for the full ten-minute session timeout.
+        // A cold WebView can miss the first page probe. Leave the launcher open
+        // and let the loop retry a few times instead of leaving the card on
+        // Starting for the full ten-minute session timeout.
         unsupportedAttempts += 1
-        await hideAndWatch()
+        await keepVisible()
         if (unsupportedAttempts >= 4) return
         await delay(1_000)
         continue
@@ -3209,7 +3153,7 @@ function beginCompanionAutoPlay({
         // launcher a few hidden attempts, then stop instead of opening its
         // setup window over the game.
         if (importAttempts >= 3) {
-          await hideAndWatch()
+          await keepVisible()
           return
         }
         await delay(500)
@@ -3239,7 +3183,7 @@ function beginCompanionAutoPlay({
         // reason instead of falling back to an unauthenticated launch.
         companionPlayRuns.delete(id)
         companionGameWaits.delete(id)
-        await hideCompanionLauncher(pid)
+        await keepVisible()
         send('arc:companion-play-attention', {
           providerId: id,
           message:
@@ -3272,7 +3216,7 @@ function beginCompanionAutoPlay({
       }
       await delay(1_500)
     }
-    if (!revealed) await hideAndWatch()
+    if (!revealed) await keepVisible()
     send('arc:companion-play-timeout', {
       providerId: id,
       message:
@@ -3336,7 +3280,7 @@ function watchCommunityGameStart({
         }
         if (gameFolder && fortniteLogStartedSince(startedAt)) {
           // The client is running inside the launcher's anticheat process. The
-          // launcher itself is the stable handle VAULTED can track and hide.
+          // launcher itself is the stable handle VAULTED tracks and keeps visible.
           gamePid = pid
           break
         }
@@ -3348,19 +3292,26 @@ function watchCommunityGameStart({
       if (companionGameWaits.get(id) !== token) return
       companionGameWaits.delete(id)
       if (!gamePid) {
+        // The player is being told the launcher is still open, so make sure
+        // that is true rather than leaving a self-hidden window behind.
+        const running = await processPidsByImage(launcherNames)
+        const target = running[0] || pid
+        if (processAlive(target)) {
+          await ensureCompanionLauncherVisible(target, { attempts: 30, waitMs: 250 })
+        }
         send('arc:companion-game-timeout', {
           providerId: id,
           message:
-            'The launcher is still open but Fortnite did not start. If its window is visible, finish the one-time sign-in or launcher update; VAULTED hides it as soon as Fortnite starts.',
+            'The launcher is still open but Fortnite did not start. Finish its one-time sign-in or launcher update, then press Play again.',
         })
         return
       }
-      // The launcher window has done its job; keep it running but off-screen.
+      // The launcher stays open while the game runs. Never hide the window the
+      // player just used to start the season.
       const running = await processPidsByImage(launcherNames)
       const target = running[0] || pid
       if (processAlive(target)) {
-        await hideCompanionLauncher(target)
-        startCompanionWindowHider(id, target)
+        await ensureCompanionLauncherVisible(target, { attempts: 30, waitMs: 250 })
       }
       attachCompanionGameProcess(id, gamePid)
       send('arc:companion-game-started', { providerId: id, pid: gamePid })
@@ -3388,18 +3339,32 @@ function watchCommunityLauncherExit(providerId, child, launcherNames = []) {
   if (!id || !child?.pid) return
   child.once('exit', (code) => {
     void (async () => {
-      await delay(2_500)
-      if (providerLaunchers.get(id)?.pid !== child.pid) return
-      const running = await processPidsByImage(launcherNames)
+      // A bootstrapper can exit before its surviving single-instance launcher
+      // creates a window. Poll for that process immediately instead of waiting
+      // 2.5s, so the handoff window appears as fast as a normal launch.
+      let running = []
+      const deadline = Date.now() + 2_500
+      do {
+        if (providerLaunchers.get(id)?.pid !== child.pid) return
+        running = (await processPidsByImage(launcherNames)).filter((pid) => pid !== child.pid)
+        if (running.length > 0) break
+        await delay(250)
+      } while (Date.now() < deadline)
       if (running.length > 0) {
-        providerLaunchers.set(id, { pid: running[0], startedAt: Date.now() })
+        const shown = await showCompanionLauncherProcess(running[0], launcherNames, {
+          attempts: 30,
+        })
+        const pid = shown.pid || running[0]
+        providerLaunchers.set(id, { pid, startedAt: Date.now() })
         const preparing = companionPrepareSessions.get(id)
         if (preparing) {
-          // A bootstrapper handed off to the already-running launcher: reveal
-          // and hide the real process, not the short-lived one we spawned.
-          companionPrepareSessions.set(id, { ...preparing, pid: running[0] })
-          startCompanionWindowHider(id, running[0])
+          // A bootstrapper handed off to the already-running launcher: track
+          // the real process, not the short-lived one we spawned.
+          companionPrepareSessions.set(id, { ...preparing, pid })
         }
+        // The window belongs to the surviving launcher, not the bootstrapper
+        // that just exited. The show above happens before tracking returns, so
+        // a single-instance launcher can never leave the player with no window.
         return
       }
       const probe = await fortniteClientProbe()
@@ -3407,7 +3372,6 @@ function watchCommunityLauncherExit(providerId, child, launcherNames = []) {
       providerLaunchers.delete(id)
       companionPrepareSessions.delete(id)
       companionGameWaits.delete(id)
-      stopCompanionWindowHider(id)
       const monitor = companionMonitors.get(id)
       if (monitor) {
         if (monitor.timer) clearInterval(monitor.timer)
@@ -3517,15 +3481,15 @@ function companionLauncherMetadata(providerId) {
 }
 
 /**
- * Start the season's merged companion launcher in the background and keep it
- * alive for 100% of the game session. Its auth, session heartbeat and
- * matchmaking bridge are what let the client enter matches, so nothing here
- * arms a timeout that could close it after the game starts.
+ * Start the season's merged companion launcher and keep it alive for 100% of
+ * the game session. Its auth, session heartbeat and matchmaking bridge are what
+ * let the client enter matches, so nothing here arms a timeout that could close
+ * it after the game starts. The launcher window stays open as well.
  */
 async function startCompanionLauncher(providerId, launchOptions = {}) {
   const id = String(providerId || '').trim().toLowerCase()
   if (!id) return null
-  // Reboot always starts an embedded private local backend, so it must never
+  // Reboot runs its own backend and launcher outside VAULTED, so it must never
   // be spawned as a background companion either.
   if (isBannedProvider(id)) return null
   const metadata = companionLauncherMetadata(id)
@@ -3535,15 +3499,29 @@ async function startCompanionLauncher(providerId, launchOptions = {}) {
   if (id === 'eon' && safeFolder) {
     await configureEonForFolder(safeFolder, providerWindowNames(metadata))
   }
-      const existing = providerLaunchers.get(id)
+  const launcherNames = metadata
+    ? providerWindowNames(metadata)
+    : executable
+      ? [path.basename(executable, path.extname(executable))]
+      : []
+  const existing = providerLaunchers.get(id)
   if (existing) {
     startCompanionSessionMonitor(id, executable, launchOptions.buildId || '')
-    return { pid: existing.pid, executable, alreadyRunning: true }
+    const shown = await showCompanionLauncherProcess(existing.pid, launcherNames, {
+      attempts: 30,
+    })
+    if (shown.visible) {
+      providerLaunchers.set(id, { ...existing, pid: shown.pid || existing.pid })
+    }
+    return {
+      pid: shown.pid || existing.pid,
+      executable,
+      alreadyRunning: true,
+      visible: shown.visible,
+    }
   }
-  // A community launcher imported from Discord is a hidden companion too: it
-  // authenticates the season while Fortnite stays the only visible window.
-  // Both entry points share one spawn path, so hidden launch, window hiding,
-  // PID registration and the session monitor cannot drift apart.
+  // A community launcher imported from Discord uses the same spawn path: it
+  // authenticates the season while its own window stays open beside Fortnite.
   if (!executable) {
     const imported = await startImportedCommunityLauncher(id, launchOptions)
     if (imported?.executable) return imported
@@ -3555,7 +3533,6 @@ async function startCompanionLauncher(providerId, launchOptions = {}) {
     )
     return null
   }
-  startHiddenWindowWatcher(providerWindowNames(metadata), { seconds: 21_600, exitWhenGone: true })
   const child = spawn(executable, [], {
     detached: true,
     stdio: 'ignore',
@@ -3564,14 +3541,25 @@ async function startCompanionLauncher(providerId, launchOptions = {}) {
   })
   child.unref()
   registerProviderLauncher(id, child)
+  const shown = await showCompanionLauncherProcess(child.pid, launcherNames, {
+    attempts: 30,
+  })
+  if (shown.visible) {
+    const tracked = providerLaunchers.get(id)
+    if (tracked) providerLaunchers.set(id, { ...tracked, pid: shown.pid || child.pid })
+  }
   startCompanionSessionMonitor(id, executable)
-  return { pid: child.pid ?? null, executable }
+  return {
+    pid: shown.pid || child.pid || null,
+    executable,
+    visible: shown.visible,
+  }
 }
 
 /**
- * Start the season's other launcher right after VAULTED installed the build,
- * off-screen, so the project's own prepare/download step begins automatically.
- * Only external (online-only) providers reach this path.
+ * Start the season's other launcher right after VAULTED installed the build, so
+ * the project's own prepare/download step begins automatically. Only external
+ * (online-only) providers reach this path.
  *
  * The launcher app is installed first when the catalog has verified installer
  * metadata (HTTPS allowlist, checksum, signature and installerSafety), and the
@@ -3720,7 +3708,6 @@ async function startCompanionDownload(providerId, folder, options = {}) {
   // A season install is handed to the launcher's own visible window. The
   // launcher owns its sign-in, build picker and download; VAULTED only watches
   // the target folder so it can adopt the finished build.
-  const visible = options.visible === true
   const requestedVersion = String(options.version || '').trim()
   const runtimeMetadata = providerRuntimeMetadata(id)
   let executable = ''
@@ -3813,13 +3800,13 @@ async function startCompanionDownload(providerId, folder, options = {}) {
 
   if (!runtimeMetadata) {
     // A Discord-distributed launcher starts through the shared import path so
-    // it gets the same library bridge, window hider and exit watchdog as a
+    // it gets the same library bridge, visible-window rule and exit watchdog as a
     // launcher the player opened by hand.
     report({ phase: 'launcher' })
     try {
       const started = await startImportedCommunityLauncher(id, {
         folder: safeFolder,
-        hidden: !visible,
+        hidden: false,
       })
       if (!started?.executable) {
         return {
@@ -3827,6 +3814,16 @@ async function startCompanionDownload(providerId, folder, options = {}) {
           installed: true,
           reason: 'spawn-failed',
           error: `${label} could not be started.`,
+        }
+      }
+      if (started.visible === false) {
+        return {
+          ...result,
+          installed: true,
+          started: false,
+          visible: false,
+          reason: 'window-not-visible',
+          error: `${label} is installed but its launcher window could not be shown. Open ${label} from All Launchers and try again.`,
         }
       }
       companionPrepareSessions.set(id, {
@@ -3842,6 +3839,7 @@ async function startCompanionDownload(providerId, folder, options = {}) {
         installed: true,
         started: true,
         pid: started.pid ?? null,
+        visible: started.visible !== false,
         ...(started.alreadyRunning ? { alreadyRunning: true } : {}),
       }
     } catch (error) {
@@ -3870,6 +3868,24 @@ async function startCompanionDownload(providerId, folder, options = {}) {
 
   const existing = providerLaunchers.get(id)
   if (existing?.pid) {
+    // Show the launcher before the exact-build probe. The probe can wait up to
+    // 20 seconds for Hestia; the window must not stay invisible during that.
+    const existingShown = await showCompanionLauncherProcess(existing.pid, launcherNames, {
+      attempts: 30,
+    })
+    if (!existingShown.visible) {
+      return {
+        ...result,
+        started: false,
+        visible: false,
+        reason: 'window-not-visible',
+        error: `${label} is installed but its launcher window could not be shown. Open ${label} from All Launchers and try again.`,
+      }
+    }
+    providerLaunchers.set(id, {
+      ...existing,
+      pid: existingShown.pid || existing.pid,
+    })
     const exact = await exactHestia(existing.bridgePort || 0)
     if (exact && !exact.ok) {
       return {
@@ -3883,7 +3899,7 @@ async function startCompanionDownload(providerId, folder, options = {}) {
       Object.keys(runtimeMetadata.manifestIds || {})[0] || runtimeMetadata.version || ''
     companionPrepareSessions.set(id, {
       executable,
-      pid: existing.pid,
+      pid: existingShown.pid || existing.pid,
       port: existing.bridgePort || 0,
       folder: safeFolder,
       version: existingVersion,
@@ -3893,24 +3909,14 @@ async function startCompanionDownload(providerId, folder, options = {}) {
         '',
       launcherNames,
     })
-    if (exact) {
-      // The exact Hestia install runs by itself. Keep its window hidden because
-      // its home screen still advertises the project's current 2.02 build and
-      // would invite a second, wrong download.
-      startCompanionWindowHider(id, existing.pid)
-    } else if (visible) {
-      stopCompanionWindowHider(id)
-      void showCompanionLauncher(existing.pid)
-    } else {
-      startCompanionWindowHider(id, existing.pid)
-    }
     const needsSignIn = id === 'eon' && eonSetup?.signedIn === false
     return {
       ...result,
       ...(exact ? { directInstall: exact.build } : {}),
       started: true,
       alreadyRunning: true,
-      pid: existing.pid,
+      pid: existingShown.pid || existing.pid,
+      visible: existingShown.visible,
       ...(needsSignIn ? { signInRequired: true } : {}),
     }
   }
@@ -3938,18 +3944,28 @@ async function startCompanionDownload(providerId, folder, options = {}) {
           '',
         launcherNames,
       })
-      if (visible) {
-        stopCompanionWindowHider(id)
-        void showCompanionLauncher(pid)
-      } else {
-        startCompanionWindowHider(id, pid)
+      const shown = await showCompanionLauncherProcess(pid, launcherNames, { attempts: 30 })
+      if (!shown.visible) {
+        return {
+          ...result,
+          started: false,
+          visible: false,
+          reason: 'window-not-visible',
+          error: `${label} is installed but its launcher window could not be shown. Open ${label} from All Launchers and try again.`,
+        }
       }
+      const shownPid = shown.pid || pid
+      const tracked = providerLaunchers.get(id)
+      if (tracked) providerLaunchers.set(id, { ...tracked, pid: shownPid })
+      const preparing = companionPrepareSessions.get(id)
+      if (preparing) companionPrepareSessions.set(id, { ...preparing, pid: shownPid })
       const needsSignIn = eonSetup?.signedIn === false
       return {
         ...result,
         started: true,
         alreadyRunning: true,
-        pid,
+        pid: shownPid,
+        visible: shown.visible,
         ...(needsSignIn ? { signInRequired: true } : {}),
       }
     }
@@ -3984,9 +4000,24 @@ async function startCompanionDownload(providerId, folder, options = {}) {
     )
     child.unref()
     registerProviderLauncher(id, child, { bridgePort, folder: safeFolder })
+    // Show the launcher first: it owns the build picker and its own download
+    // progress, and the player asked for this handoff. Hestia's exact-build
+    // selection below can wait up to 20 seconds, so never hide it that long.
+    const shown = await showCompanionLauncherProcess(child.pid, launcherNames, { attempts: 30 })
+    if (!shown.visible) {
+      return {
+        ...result,
+        started: false,
+        visible: false,
+        reason: 'window-not-visible',
+        error: `${label} is installed but its launcher window could not be shown. Open ${label} from All Launchers and try again.`,
+      }
+    }
+    const tracked = providerLaunchers.get(id)
+    if (tracked) providerLaunchers.set(id, { ...tracked, pid: shown.pid || child.pid })
     // Hestia's own UI defaults to the project's current build. Select the exact
-    // build through its installer before showing anything, so a Chapter 1
-    // Season 2 card cannot download a different season by accident.
+    // build through its installer so a Chapter 1 Season 2 card cannot download
+    // a different season by accident.
     const exact = await exactHestia(bridgePort)
     if (exact && !exact.ok) {
       return {
@@ -3996,22 +4027,11 @@ async function startCompanionDownload(providerId, folder, options = {}) {
         error: exact.error,
       }
     }
-    if (visible && !exact) {
-      stopCompanionWindowHider(id)
-      // Show the launcher only after its page is alive, so the player sees the
-      // build picker instead of a blank frame.
-      void (async () => {
-        await warmCompanionLauncherWindow(child.pid).catch(() => false)
-        await showCompanionLauncher(child.pid).catch(() => false)
-      })()
-    } else {
-      startCompanionWindowHider(id, child.pid)
-    }
     startCompanionSessionMonitor(id, executable)
     watchCommunityLauncherExit(id, child, launcherNames)
     companionPrepareSessions.set(id, {
       executable,
-      pid: child.pid ?? null,
+      pid: shown.pid || child.pid || null,
       port: bridgePort,
       folder: safeFolder,
       version: prepVersion,
@@ -4026,7 +4046,8 @@ async function startCompanionDownload(providerId, folder, options = {}) {
       ...result,
       ...(exact ? { directInstall: exact.build } : {}),
       started: true,
-      pid: child.pid ?? null,
+      pid: shown.pid || child.pid || null,
+      visible: shown.visible,
       ...(needsSignIn ? { signInRequired: true } : {}),
     }
   } catch (error) {
@@ -4379,7 +4400,6 @@ async function closeCompanionLauncherForProvider(providerId) {
   companionPrepareSessions.delete(id)
   companionGameWaits.delete(id)
   companionPlayRuns.delete(id)
-  stopCompanionWindowHider(id)
   stopProviderSessionHeartbeat(id, 'companion launcher closed')
   let closed = false
   const monitor = companionMonitors.get(id)
@@ -4425,6 +4445,54 @@ async function closeCompanionLauncherForProvider(providerId) {
     if (killable(pid)) await killProcessTree(pid)
   }
   return closed
+}
+
+/** Processes matching a launcher's executable or documented window names that
+ *  are still alive. Used only after a close to prove the launcher is gone. */
+async function survivingProviderLauncherPids(providerId) {
+  const id = String(providerId || '').trim().toLowerCase()
+  const pids = new Set()
+  if (!id) return pids
+  const metadata = companionLauncherMetadata(id)
+  // An imported community launcher has no catalog metadata; its recorded
+  // executable is the only selector.
+  const executable =
+    (metadata ? installedExecutable(metadata) : '') ||
+    communityLauncherExecutable(id, communityLauncherRoot())
+  const names = providerWindowNames(metadata).filter((name) => !/fortnite/i.test(name))
+  if (executable) {
+    for (const pid of await executablePids(executable)) pids.add(pid)
+  }
+  for (const pid of await processPidsByImage(names)) pids.add(pid)
+  pids.delete(process.pid)
+  return pids
+}
+
+/** Wait briefly for a killed launcher tree to leave the process table. */
+async function waitForProviderLauncherExit(providerId, timeoutMs = 2000) {
+  const deadline = Date.now() + Math.max(0, Number(timeoutMs) || 0)
+  for (;;) {
+    const pids = await survivingProviderLauncherPids(providerId)
+    if (pids.size === 0) return 0
+    if (Date.now() >= deadline) return pids.size
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
+/** Close every process started from a launcher executable, even when the
+ * launcher was opened in an earlier VAULTED session and is no longer in the
+ * in-memory track. An imported community launcher has no catalog process name,
+ * so its recorded executable path is the only reliable selector.
+ */
+async function closeLauncherExecutablePaths(executables) {
+  const targets = new Set()
+  for (const executable of executables) {
+    if (!executable) continue
+    for (const pid of await executablePids(executable)) {
+      if (Number.isInteger(pid) && pid > 0 && pid !== process.pid) targets.add(pid)
+    }
+  }
+  for (const pid of targets) await killProcessTree(pid)
 }
 
 function providerWindowNames(metadata) {
@@ -4504,10 +4572,6 @@ function communityLauncherProviderId(providerId) {
   return id
 }
 
-/**
- * Start the imported community launcher 100% hidden. It provides the hosted
- * backend session for the season; VAULTED keeps the only visible window.
- */
 function launcherUsesChromium(executable) {
   const resources = path.join(path.dirname(executable), 'resources')
   return ['app.asar', 'electron.asar', 'default_app.asar', 'app'].some((name) => {
@@ -4534,13 +4598,20 @@ async function startImportedCommunityLauncher(providerId, launchOptions = {}) {
   }
   const existing = providerLaunchers.get(id)
   if (existing) {
-    // A launcher left hidden by an earlier prepare step must be revealed when
-    // this call is the player's season-install handoff.
-    if (launchOptions?.hidden !== true) {
-      stopCompanionWindowHider(id)
-      void showCompanionLauncher(existing.pid)
+    // Reuse the running launcher and show its real window. There is no hidden
+    // prepare mode anymore: the player asked for this launcher, so it opens.
+    const shown = await showCompanionLauncherProcess(existing.pid, [
+      path.basename(executable, path.extname(executable)),
+    ], { attempts: 30 })
+    if (shown.visible) {
+      providerLaunchers.set(id, { ...existing, pid: shown.pid || existing.pid })
     }
-    return { pid: existing.pid, executable, alreadyRunning: true }
+    return {
+      pid: shown.pid || existing.pid,
+      executable,
+      visible: shown.visible,
+      alreadyRunning: true,
+    }
   }
   const folder =
     typeof launchOptions?.folder === 'string' ? launchOptions.folder.trim() : ''
@@ -4573,29 +4644,27 @@ async function startImportedCommunityLauncher(providerId, launchOptions = {}) {
   registerProviderLauncher(id, child, { bridgePort, folder })
   const launcherNames = [path.basename(executable, path.extname(executable))]
   watchCommunityLauncherExit(id, child, launcherNames)
-  const hidden = launchOptions?.hidden === true
-  if (hidden) {
-    // Download handoff: the launcher runs off-screen while it prepares its own
-    // download. Play reveals this exact process for the one-time sign-in.
-    startCompanionWindowHider(id, child.pid)
-  } else {
-    // Visible on purpose: this is where the player signs in to the community
-    // and presses its own Play button. It is hidden only once Fortnite runs.
-    void showCompanionLauncher(child.pid)
+  // This is where the player signs in to the community and presses its own
+  // Play button. Every imported launcher is shown; the window stays open once
+  // Fortnite runs, so there is no hidden-helper mode left to fall into.
+  const shown = await showCompanionLauncherProcess(child.pid, launcherNames, { attempts: 30 })
+  if (shown.visible) {
+    const tracked = providerLaunchers.get(id)
+    if (tracked) providerLaunchers.set(id, { ...tracked, pid: shown.pid || child.pid })
   }
   startCompanionSessionMonitor(id, executable)
   if (bridgePort && folder) {
     void linkCommunityBuildInBackground(id, bridgePort, communityBuildJunction(folder))
   }
   return {
-    pid: child.pid ?? null,
+    pid: shown.pid || child.pid || null,
     executable,
-    visible: !hidden,
+    visible: shown.visible,
     bridge: Boolean(bridgePort),
     bridgePort,
     folder,
     launcherNames,
-    hidden,
+    hidden: false,
   }
 }
 
@@ -4859,22 +4928,16 @@ function providerLauncherStatus(providerId) {
   const runtime = providerRuntimeMetadata(id) || (alias !== id ? providerRuntimeMetadata(alias) : null)
   if (!provider && !metadata && !runtime) return null
   // A launcher imported from the community Discord is a real Step 1 unlock,
-  // exactly like a catalog runtime detected on this PC. When the catalog names
-  // its executable, reject an imported game client or unrelated .exe before it
-  // can satisfy the gate.
-  const importedRaw =
+  // exactly like a catalog runtime detected on this PC. The import path is
+  // already trusted: main scanned the selected file with the SFX/Defender and
+  // local-backend gates and staged it under VAULTED's own community folder. Do
+  // not reject it just because the vendor named its executable something other
+  // than the catalog's documented names (for example `StellarClient.exe`); if
+  // we did, the launcher's red Delete button would disappear after a restart
+  // while its files stayed behind.
+  const imported =
     communityLauncherExecutable(id, communityLauncherRoot()) ||
     (alias !== id ? communityLauncherExecutable(alias, communityLauncherRoot()) : '')
-  const expectedNames = new Set(
-    (metadata?.executableNames || [])
-      .map((name) => String(name || '').trim().toLowerCase())
-      .filter(Boolean),
-  )
-  const imported =
-    importedRaw &&
-    (expectedNames.size === 0 || expectedNames.has(path.basename(importedRaw).toLowerCase()))
-      ? importedRaw
-      : ''
   const runtimeInstalled = Boolean(runtime && installedExecutable(runtime))
   return {
     providerId: id,
@@ -6647,7 +6710,7 @@ async function downloadBuild(payload) {
     }
 
     // Online-only seasons: with the build installed, start the season's other
-    // launcher off-screen so the project's own prepare/download step begins
+    // launcher open so the project's own prepare/download step begins
     // automatically. Only external providers get this handoff; a managed
     // backend never needs (or gets) a second launcher.
     if (controller.signal.aborted) throw abortError()
@@ -7247,7 +7310,7 @@ async function syncProviderBuild(payload) {
       console.warn(`[VAULTED] Could not clean up the synced build: ${error.message}`)
     })
     // The same online-only handoff as an archive download: once the provider
-    // build is installed, its other launcher prepares itself off-screen.
+    // build is installed, its other launcher opens and prepares itself.
     if (signal.aborted) throw abortError()
     let companion = null
     const companionProfile = providerCatalog().find((entry) => entry.id === providerId)
@@ -8121,13 +8184,13 @@ function registerDirectGameSession(id, entry, child = null) {
 }
 
 /**
- * Open a downloaded online season without any launcher in front of it.
+ * Open a downloaded online season without a launcher in front of it.
  *
- * Play's first choice is always the community's own hidden launcher, because
- * that process owns its sign-in and anti-cheat. When that launcher is missing,
- * broken, or never presses its own Play, this starts the exact client VAULTED
- * downloaded so the season still opens, with only Fortnite's window on screen.
- * It is this PC's downloaded online build — never a local server.
+ * Play's first choice is always the community's own launcher, because that
+ * process owns its sign-in and anti-cheat. This direct path exists only for an
+ * adopted game the launcher already started; it never replaces a launcher the
+ * player asked VAULTED to open. It is this PC's downloaded online build — never
+ * a local server.
  */
 async function startSeasonClientDirect(options = {}) {
   const id = String(options.buildId || '').trim()
@@ -8232,7 +8295,7 @@ async function startSeasonClientDirect(options = {}) {
   throw lastError || new Error('Fortnite could not be started from this season.')
 }
 
-const EXTERNAL_LAUNCH_STABILITY_MS = 1_000
+const EXTERNAL_LAUNCH_STABILITY_MS = 400
 
 /**
  * Start an external project's launcher and prove it is actually alive.
@@ -8246,16 +8309,15 @@ const EXTERNAL_LAUNCH_STABILITY_MS = 1_000
 function spawnExternalLauncher(executable, args, options = {}) {
   return new Promise((resolve) => {
     let child
-    let earlyHide = null
-    let stopEarlyHide = null
     try {
       const bridgePort = Number(options.bridgePort) || 0
       const launcherArgs = Array.isArray(args) ? [...args] : []
       if (bridgePort) launcherArgs.push(`--remote-debugging-port=${bridgePort}`)
       const folder = typeof options.folder === 'string' ? options.folder : ''
-      // The launcher is a background helper now, never the player's window.
-      // windowsHide covers the console/bootstrapper; the automation below also
-      // moves and hides the Flutter window as soon as it exists.
+      // The launcher is the player's window, not background plumbing. Start it
+      // normally and show its real window as soon as Windows creates it. The
+      // short stability wait below still catches a launcher that exits at once,
+      // but never delays the window the player just asked for.
       child = spawn(executable, launcherArgs, {
         detached: true,
         stdio: 'ignore',
@@ -8278,15 +8340,11 @@ function spawnExternalLauncher(executable, args, options = {}) {
         // bootstrapper that exits just after the wait could be mistaken for a
         // broken install (or missed entirely).
         if (typeof options.onSpawn === 'function') options.onSpawn(child)
-        // The Flutter window appears during the stability wait below, before
-        // the provider-scoped hider exists. Keep hiding it from the first
-        // moment so even a launcher that shows itself cannot flash on screen.
+        // Show immediately, then keep retrying while the Flutter window is
+        // being created. A launcher must become visible on the same click, not
+        // after the old one-second wait plus a separate reveal pass.
         const earlyPid = child.pid
-        void hideCompanionLauncher(earlyPid)
-        earlyHide = setInterval(() => void hideCompanionLauncher(earlyPid), 200)
-        earlyHide.unref?.()
-        stopEarlyHide = setTimeout(() => clearInterval(earlyHide), 12_000)
-        stopEarlyHide.unref?.()
+        void showCompanionLauncherProcess(earlyPid, [], { attempts: 30 })
       }
     } catch (error) {
       resolve({ child: null, exitCode: null, error })
@@ -8297,10 +8355,6 @@ function spawnExternalLauncher(executable, args, options = {}) {
       if (settled) return
       settled = true
       clearTimeout(timer)
-      // The stability window is over; the provider-scoped hider/Play handoff
-      // owns the window now. Leaving this timer running hides a sign-in reveal.
-      if (earlyHide) clearInterval(earlyHide)
-      if (stopEarlyHide) clearTimeout(stopEarlyHide)
       resolve(result)
     }
     const timer = setTimeout(
@@ -8316,15 +8370,16 @@ function spawnExternalLauncher(executable, args, options = {}) {
 }
 
 /**
- * Show a launcher's own app window for sign-in, including when VAULTED only
- * adopted one the player already had open. That launcher can be minimized in
- * the taskbar, and a bootstrapper can hand its window to another process after
- * the first scan, so keep resolving the PID that really owns the window and
- * retry until Windows reports a visible, restored window. Returns that PID so
- * the renderer polls and later closes the launcher it actually showed.
+ * The single visibility contract for every launcher route. Resolve the PID that
+ * really owns the launcher window, then show it and wait until Windows reports
+ * it visible. A bootstrapper can hand its window to another process after the
+ * first scan, so process names are rescanned after the direct show misses.
+ * Returns the PID that was actually shown; opened:true is never reported
+ * without visible:true. The retry budget covers a cold WebView launcher; the
+ * direct show happens first, so a ready launcher still appears immediately.
  */
-async function revealCompanionSignInWindow(pids, names = [], options = {}) {
-  const attempts = Number.isFinite(options.attempts) ? Math.max(1, options.attempts) : 8
+async function showCompanionLauncherProcess(pids, names = [], options = {}) {
+  const attempts = Number.isFinite(options.attempts) ? Math.max(1, options.attempts) : 30
   const namesToScan = (Array.isArray(names) ? names : [names]).filter(
     (value) => typeof value === 'string' && value.trim(),
   )
@@ -8337,24 +8392,25 @@ async function revealCompanionSignInWindow(pids, names = [], options = {}) {
   ]
   let pid = seeds[0] || 0
   for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const running = namesToScan.length > 0 ? await processPidsByImage(namesToScan) : []
-    const candidates = [...new Set([pid, ...seeds, ...running].filter((value) => value > 0))]
-    const windowPid = candidates.length > 0 ? await findCompanionWindowPid(candidates) : 0
-    if (windowPid > 0) pid = windowPid
-    if (pid > 0) {
-      // Warm first: a launcher started hidden has not painted yet, and a
-      // minimized one needs its compositor resumed before it can be revealed.
-      const warmed = await warmCompanionLauncherWindow(pid, {
-        width: 1200,
-        height: 800,
-        attempts: 2,
-        waitMs: 250,
-      })
-      if (warmed && (await showCompanionLauncher(pid, { attempts: 2, waitMs: 300 }))) {
-        return { visible: true, pid }
+    // Try the process we spawned first. A PowerShell process-name scan costs
+    // hundreds of milliseconds, and most launchers create the window on this
+    // very PID. Only scan names after the direct show misses, so opening feels
+    // immediate instead of waiting on process discovery.
+    if (pid > 0 && (await showCompanionLauncher(pid, { attempts: 1, waitMs: 0 }))) {
+      return { visible: true, pid }
+    }
+    if (attempt > 0 && namesToScan.length > 0) {
+      const running = await processPidsByImage(namesToScan)
+      const candidates = [...new Set([pid, ...seeds, ...running].filter((value) => value > 0))]
+      const windowPid = candidates.length > 0 ? await findCompanionWindowPid(candidates) : 0
+      if (windowPid > 0 && windowPid !== pid) {
+        pid = windowPid
+        if (await showCompanionLauncher(pid, { attempts: 1, waitMs: 0 })) {
+          return { visible: true, pid }
+        }
       }
     }
-    if (attempt < attempts - 1) await delay(500)
+    if (attempt < attempts - 1) await delay(200)
   }
   return { visible: false, pid }
 }
@@ -8370,7 +8426,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
     /** PIDs of a launcher that is already running under any of its names. */
     const runningLauncherPids = (names) => processPidsByImage(names)
     // A loopback DevTools endpoint lets VAULTED select the exact downloaded
-    // build and press the launcher's own Play while its window stays hidden.
+    // build and press the launcher's own Play inside the open window.
     const launchBridgePort = await allocateLauncherDebugPort()
 
     /**
@@ -8379,7 +8435,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
      * only after it survives. `repair` runs the provider's own installer and
      * returns the executable that is now on disk.
      */
-    const startHiddenProviderLauncher = async (
+    const startProviderLauncherVisibly = async (
       executablePaths,
       args,
       repair = null,
@@ -8400,9 +8456,9 @@ async function openProviderLauncherEntry(providerId, options = {}) {
             : await runningLauncherPids(names)
         if (pids.length === 0) return null
         // Era and other multi-process launchers publish helpers before the UI
-        // process. Reveal and track the PID that actually owns the window.
-        const windowPid = await findCompanionWindowPid(pids)
-        const pid = windowPid || pids[0]
+        // process. The visibility helper resolves the window owner; starting
+        // with the first PID avoids an extra PowerShell scan on the hot path.
+        const pid = pids[0]
         const prior = providerLaunchers.get(id)
         providerLaunchers.set(id, {
           pid,
@@ -8410,15 +8466,27 @@ async function openProviderLauncherEntry(providerId, options = {}) {
           bridgePort: prior?.bridgePort || 0,
           folder: prior?.folder || buildFolder,
         })
-        // Do not start a new hider here: the Play handoff is about to stop it
-        // and reveal this same process for a one-time sign-in. An in-flight
-        // hide from the hider can otherwise land after that reveal.
+        // Reuse the exact running launcher and put its real window on screen.
+        // This is both the Start Launcher action and the Play handoff, and the
+        // player must never be left with a tracked-but-invisible process.
         startCompanionSessionMonitor(id, current)
+        const shown = await showCompanionLauncherProcess(pid, names, { attempts: 30 })
+        if (!shown.visible) {
+          return {
+            opened: false,
+            error: `${profile.label} is running but its launcher window could not be shown. Close ${profile.label} and try again.`,
+          }
+        }
+        // Track the process that really owns the window, not a helper process
+        // the launcher published before its UI appeared.
+        const tracked = providerLaunchers.get(id)
+        if (tracked) providerLaunchers.set(id, { ...tracked, pid: shown.pid || pid })
         return {
           opened: true,
           path: current,
-          pid,
+          pid: shown.pid || pid,
           tracked: true,
+          visible: true,
           alreadyRunning: true,
           bridgePort: prior?.bridgePort || 0,
         }
@@ -8496,20 +8564,37 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         }
       }
       launch.child.unref()
-      // The launcher is background plumbing: it starts hidden, its Play is
-      // driven through the bridge/UI Automation, and the session monitor keeps
-      // it alive for the whole game without ever putting it over VAULTED.
+      // The launcher stays open for the whole session. Its Play is still
+      // driven through the bridge/UI Automation, but nothing hides the window
+      // afterwards: the player asked for the launcher, so they get it.
       registerProviderLauncher(id, launch.child, {
         bridgePort: launchBridgePort,
         folder: buildFolder,
       })
-      startCompanionWindowHider(id, launch.child.pid)
+      const shown = await showCompanionLauncherProcess(
+        launch.child.pid,
+        names,
+        { attempts: 30 },
+      )
+      if (!shown.visible) {
+        return {
+          opened: false,
+          path: current,
+          pid: shown.pid || launch.child.pid || null,
+          tracked: true,
+          error: `${profile.label} is running but its launcher window could not be shown. Close ${profile.label} and try again.`,
+        }
+      }
+      // Keep every later Start/status/Close call pointed at the window owner.
+      const tracked = providerLaunchers.get(id)
+      if (tracked) providerLaunchers.set(id, { ...tracked, pid: shown.pid || tracked.pid })
       startCompanionSessionMonitor(id, current)
       return {
         opened: true,
         path: current,
-        pid: launch.child.pid ?? null,
+        pid: shown.pid || launch.child.pid || null,
         tracked: true,
+        visible: true,
         bridgePort: launchBridgePort,
       }
     }
@@ -8527,17 +8612,15 @@ async function openProviderLauncherEntry(providerId, options = {}) {
     if (requestedBuildId) companionBuildIds.set(id, requestedBuildId)
 
     // A launcher VAULTED opened after the season download is still running
-    // off-screen while it prepares its own files. Play reveals that exact
-    // process for the one-time sign-in instead of spawning a second copy that a
-    // single-instance launcher would ignore.
+    // while it prepares its own files. Play reuses and shows that exact process
+    // instead of spawning a second copy a single-instance launcher ignores.
     // Eon has no DevTools page to drive, so its prepared session only adds a
     // second path with a port it ignores. Send it through the native runtime
     // path below, which adopts the exact running PID and uses UI Automation.
     const prepared = id === 'eon' ? null : companionPrepareSessions.get(id)
     if (prepared?.pid) {
-      // The launcher has been preparing off-screen since the download. Play
-      // now selects the exact downloaded folder and presses its own Play; only
-      // a real account gate puts that window on screen.
+      // The launcher has been preparing since the download. Play now shows it,
+      // selects the exact downloaded folder and presses its own Play.
       const preparedFolder = buildFolder || prepared.folder || ''
       const preparedNames =
         Array.isArray(prepared.launcherNames) && prepared.launcherNames.length > 0
@@ -8557,17 +8640,16 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         normalizedFolder(readEonConfig().folder) !== normalizedFolder(path.resolve(preparedFolder))
       if (eonFolderMismatch) await closeCompanionLauncherForProvider(id)
       if (!eonFolderMismatch && processAlive(preparedPid) && preparedFolder) {
-        stopCompanionWindowHider(id)
         companionPrepareSessions.set(id, {
           ...prepared,
           pid: preparedPid,
           folder: preparedFolder,
         })
-        // Sign-in can adopt the launcher VAULTED started for a download. That
-        // process is still hidden, so reveal its real window and return;
-        // pressing Play here would start the game instead of an account page.
+        // Sign-in can adopt the launcher VAULTED started for a download. Reveal
+        // its real window and return; pressing Play here would start the game
+        // instead of an account page.
         if (signInOnly) {
-          const revealed = await revealCompanionSignInWindow(preparedPid, preparedNames)
+          const revealed = await showCompanionLauncherProcess(preparedPid, preparedNames)
           const revealedPid = revealed.pid > 0 ? revealed.pid : preparedPid
           companionPrepareSessions.set(id, {
             ...prepared,
@@ -8589,28 +8671,35 @@ async function openProviderLauncherEntry(providerId, options = {}) {
             signIn: true,
           }
         }
-        // A launcher already on its account page cannot auto-Play. Reveal the
-        // window and return a sign-in result so Play is not left on Starting.
+        // Play must show the prepared launcher itself before probing its page.
+        // The probe can wait 750ms, and the player should see the window on the
+        // same click instead of after that wait. Keep this exact window open for
+        // the game, and fail honestly instead of reporting Starting with none.
+        const playShown = await showCompanionLauncherProcess(
+          preparedPid,
+          preparedNames,
+          { attempts: 30 },
+        )
+        if (!playShown.visible) {
+          return {
+            opened: false,
+            error: `${profile.label} is running but its launcher window could not be shown. Close ${profile.label} and try again.`,
+          }
+        }
+        const playPid = playShown.pid > 0 ? playShown.pid : preparedPid
+        companionPrepareSessions.set(id, {
+          ...prepared,
+          pid: playPid,
+          folder: preparedFolder,
+        })
+        // A launcher already on its account page cannot auto-Play. Return a
+        // sign-in result so Play is not left on Starting.
         const signInState = await launcherSignInState(prepared.port, { timeoutMs: 750 })
         if (signInState === true) {
-          stopCompanionWindowHider(id)
-          const revealed = await revealCompanionSignInWindow(preparedPid, preparedNames)
-          const revealedPid = revealed.pid > 0 ? revealed.pid : preparedPid
-          companionPrepareSessions.set(id, {
-            ...prepared,
-            pid: revealedPid,
-            folder: preparedFolder,
-          })
-          if (!revealed.visible) {
-            return {
-              opened: false,
-              error: `${profile.label} is waiting for sign-in but its window could not be shown.`,
-            }
-          }
           return {
             opened: true,
             path: prepared.executable,
-            pid: revealedPid,
+            pid: playPid,
             tracked: true,
             visible: true,
             signInRequired: true,
@@ -8621,14 +8710,14 @@ async function openProviderLauncherEntry(providerId, options = {}) {
           buildExecutable || findPrimaryExecutable(preparedFolder)
         watchCommunityGameStart({
           providerId: id,
-          launcherPid: preparedPid,
+          launcherPid: playPid,
           launcherNames: preparedNames,
           gameExecutable,
           gameFolder: preparedFolder,
         })
         beginCompanionAutoPlay({
           providerId: id,
-          launcherPid: preparedPid,
+          launcherPid: playPid,
           launcherNames: preparedNames,
           port: prepared.port || 0,
           folder: preparedFolder,
@@ -8642,11 +8731,9 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         return {
           opened: true,
           path: prepared.executable,
-          pid: preparedPid,
+          pid: playPid,
           tracked: true,
-          // A launcher without a DevTools endpoint is driven off-screen with
-          // UI Automation; only a real account gate may become visible.
-          visible: false,
+          visible: true,
           autoPlay: true,
           waitingForGame: true,
         }
@@ -8662,11 +8749,10 @@ async function openProviderLauncherEntry(providerId, options = {}) {
     // the player to install a launcher that does not exist.
     if (profile.directLaunch === true) {
       // The player can hand VAULTED the launcher they downloaded from the
-      // community Discord. It runs hidden: it only provides the hosted
-      // backend session, while VAULTED keeps the only visible window.
+      // community Discord. It provides the hosted session and stays visible.
       let imported = await startImportedCommunityLauncher(id, {
         ...launchOptions,
-        hidden: true,
+        hidden: false,
       })
       if (!imported?.executable) {
         // Step 2 is not only a manual picker: a launcher the player already
@@ -8676,7 +8762,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         if (discovered) {
           imported = await startImportedCommunityLauncher(id, {
             ...launchOptions,
-            hidden: true,
+            hidden: false,
           })
         }
       }
@@ -8693,8 +8779,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         // used to keep it hidden and press Play, which started the game for a
         // request that only wanted the account page.
         if (signInOnly && waiting) {
-          stopCompanionWindowHider(id)
-          const revealed = await revealCompanionSignInWindow(imported.pid, launcherNames)
+          const revealed = await showCompanionLauncherProcess(imported.pid, launcherNames)
           if (!revealed.visible) {
             return {
               opened: false,
@@ -8710,10 +8795,26 @@ async function openProviderLauncherEntry(providerId, options = {}) {
             signIn: true,
           }
         }
+        let playPid = imported.pid ?? null
         if (waiting) {
+          // The imported community launcher is the player's window. Show it on
+          // Play, resolve the real window owner, and leave it open for the game.
+          const shown = await showCompanionLauncherProcess(imported.pid, launcherNames, {
+            attempts: 30,
+          })
+          if (!shown.visible) {
+            return {
+              opened: false,
+              path: imported.executable,
+              pid: imported.pid,
+              tracked: true,
+              error: `${profile.label} is running but its launcher window could not be shown. Close ${profile.label} and try again.`,
+            }
+          }
+          playPid = shown.pid || imported.pid
           watchCommunityGameStart({
             providerId: id,
-            launcherPid: imported.pid,
+            launcherPid: playPid,
             launcherNames,
             gameExecutable:
               buildExecutable || (buildFolder ? findPrimaryExecutable(buildFolder) : ''),
@@ -8723,7 +8824,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         if (waiting && playFolder) {
           beginCompanionAutoPlay({
             providerId: id,
-            launcherPid: imported.pid,
+            launcherPid: playPid,
             launcherNames,
             port: bridgePort,
             folder: playFolder,
@@ -8734,9 +8835,9 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         return {
           opened: true,
           path: imported.executable,
-          pid: imported.pid ?? null,
+          pid: playPid,
           tracked: true,
-          visible: false,
+          visible: true,
           autoPlay: true,
           waitingForGame: waiting,
         }
@@ -8745,7 +8846,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         opened: false,
         directLaunch: true,
         community: true,
-        error: `${profile.label} needs its launcher once. Install it from its Discord #download channel and VAULTED detects it, opens it for the one-time sign-in, then runs it hidden while Fortnite plays.`,
+        error: `${profile.label} needs its launcher once. Install it from its Discord #download channel and VAULTED detects it, opens it for sign-in, and keeps it open while Fortnite plays.`,
       }
     }
 
@@ -8835,15 +8936,13 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         // Pre-download launcher sign-in: open the launcher's real app window,
         // then close only that launcher once its session appears.
         if (signInOnly && started.pid) {
-          stopCompanionWindowHider(id)
-          // The launcher may be newly started hidden (its WebView has not
-          // painted) or one VAULTED adopted because it was already running,
-          // possibly minimized. Always resolve and reveal its real window, then
-          // return before the Play automation below. The renderer polls this
-          // launcher's session and closes only the launcher when the account is
-          // signed in; VAULTED itself stays open.
-          await delay(400)
-          const revealed = await revealCompanionSignInWindow(started.pid, launcherNames)
+          // The launcher may be newly started or one VAULTED adopted because it
+          // was already running, possibly minimized. Resolve and reveal its
+          // real window immediately, then return before the Play automation
+          // below. The renderer polls this launcher's session and closes only
+          // the launcher when the account is signed in; VAULTED itself stays
+          // open.
+          const revealed = await showCompanionLauncherProcess(started.pid, launcherNames)
           result.visible = revealed.visible
           if (revealed.pid > 0) {
             result.pid = revealed.pid
@@ -8861,14 +8960,31 @@ async function openProviderLauncherEntry(providerId, options = {}) {
           return result
         }
         if (started.pid && buildFolder) {
-          // Detect an account gate before starting the hidden Play automation.
-          // Revealing the launcher is the only useful action while it is shown.
+          // The launcher is the player's window for this Play action. Show it
+          // before probing anything so the click has an immediate visible
+          // result, then let the Play automation work inside that open window.
+          const shown = await showCompanionLauncherProcess(started.pid, launcherNames, {
+            attempts: 30,
+          })
+          if (!shown.visible) {
+            return {
+              opened: false,
+              error: `${profile.label} is running but its launcher window could not be shown. Close ${profile.label} and try again.`,
+            }
+          }
+          result.visible = true
+          if (shown.pid > 0) {
+            result.pid = shown.pid
+            const tracked = providerLaunchers.get(id)
+            if (tracked) providerLaunchers.set(id, { ...tracked, pid: shown.pid })
+          }
+          // Detect an account gate before starting Play automation. Revealing
+          // the launcher is the only useful action while it is on screen.
           const signInState = await launcherSignInState(started.bridgePort || 0, {
             timeoutMs: 750,
           })
           if (signInState === true) {
-            stopCompanionWindowHider(id)
-            const revealed = await revealCompanionSignInWindow(started.pid, launcherNames)
+            const revealed = await showCompanionLauncherProcess(started.pid, launcherNames)
             result.visible = revealed.visible
             if (revealed.pid > 0) result.pid = revealed.pid
             if (!revealed.visible) {
@@ -8906,14 +9022,13 @@ async function openProviderLauncherEntry(providerId, options = {}) {
           })
           result.waitingForGame = true
           result.autoPlay = true
-          result.visible = false
         }
         return result
       }
       try {
         const preferredPid =
           id === 'eon' && !eonSetup?.restart ? eonSetup?.pids?.[0] || 0 : 0
-        const started = await startHiddenProviderLauncher(
+        const started = await startProviderLauncherVisibly(
           launcherCandidates,
           args,
           repairRuntime,
@@ -8939,7 +9054,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
         try {
           // No installer metadata exists for this community, so an early exit
           // is reported instead of being silently repaired.
-          const started = await startHiddenProviderLauncher(
+          const started = await startProviderLauncherVisibly(
             installedExecutables(launcherMetadata),
             [],
             null,
@@ -8950,8 +9065,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
           if (signInOnly && started.pid) {
             // A community launcher adopted from an earlier run must show its
             // own account window too; never automate Play for a sign-in.
-            stopCompanionWindowHider(id)
-            const revealed = await revealCompanionSignInWindow(started.pid, launcherNames)
+            const revealed = await showCompanionLauncherProcess(started.pid, launcherNames)
             if (!revealed.visible) {
               return {
                 opened: false,
@@ -8967,9 +9081,21 @@ async function openProviderLauncherEntry(providerId, options = {}) {
             }
           }
           if (started.pid && buildFolder) {
+            const shown = await showCompanionLauncherProcess(
+              started.pid,
+              launcherNames,
+              { attempts: 30 },
+            )
+            if (!shown.visible) {
+              return {
+                opened: false,
+                error: `${profile.label} is running but its launcher window could not be shown. Close ${profile.label} and try again.`,
+              }
+            }
+            const playPid = shown.pid || started.pid
             watchCommunityGameStart({
               providerId: id,
-              launcherPid: started.pid,
+              launcherPid: playPid,
               launcherNames,
               gameExecutable:
                 buildExecutable || findPrimaryExecutable(buildFolder) || '',
@@ -8977,7 +9103,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
             })
             beginCompanionAutoPlay({
               providerId: id,
-              launcherPid: started.pid,
+              launcherPid: playPid,
               launcherNames,
               port: started.bridgePort || 0,
               folder: buildFolder,
@@ -8987,10 +9113,11 @@ async function openProviderLauncherEntry(providerId, options = {}) {
             })
             return {
               ...started,
+              pid: playPid,
               version: '',
               waitingForGame: true,
               autoPlay: true,
-              visible: false,
+              visible: true,
             }
           }
           return { ...started, version: '' }
@@ -9034,8 +9161,7 @@ async function openProviderLauncherEntry(providerId, options = {}) {
  * first choice. A launcher that is missing, exits on startup, or otherwise
  * cannot take the exact downloaded build must not leave the season closed:
  * the client VAULTED downloaded is started directly instead. That is still an
- * online launch of the community's own build, with no local server and no
- * launcher window in front of Fortnite.
+ * online launch of the community's own build, with no local server.
  */
 async function openProviderSeasonEntry(providerId, options = {}) {
   let handoff
@@ -9348,6 +9474,11 @@ async function launchOnlineProvider(payload) {
   // matchmaking bridge must be live before the client. It stays up for the
   // whole game session and is only closed by Stop or by the game exiting.
   const companionLauncher = await startCompanionLauncher(providerId, { folder })
+  if (companionLauncher?.executable && companionLauncher.visible === false) {
+    throw new Error(
+      `${profile.label} is running but its launcher window could not be shown. Close ${profile.label} and press Play again.`,
+    )
+  }
 
   const restoreEnvironment = applyProviderEnvironmentBypass()
   let launched
@@ -9856,9 +9987,15 @@ function registerIpc() {
     })),
   )
 
-  ipcMain.handle('arc:stop-provider-launcher', async (_event, providerId) => ({
-    stopped: await closeCompanionLauncherForProvider(providerId),
-  }))
+  ipcMain.handle('arc:stop-provider-launcher', async (_event, providerId) => {
+    const id = String(providerId || '').trim().toLowerCase()
+    const stopped = await closeCompanionLauncherForProvider(id)
+    // Validate the whole tree after the kill so the UI never reports a
+    // successful close while a launcher survives. The short wait covers
+    // Windows releasing a taskkill'd process after the command returns.
+    const survivors = await waitForProviderLauncherExit(id)
+    return { stopped: stopped && survivors === 0, survivors }
+  })
 
   // Permanently remove a downloaded launcher after the renderer has shown the
   // player exactly which launcher and seasons will go. The renderer only sends
@@ -9896,22 +10033,37 @@ function registerIpc() {
     const communityRoot = communityLauncherRoot()
     const metadataById = {}
     const executableById = {}
+    // Track every executable that actually exists, not only the catalog's
+    // documented path. Runtime detection also accepts a launcher found under a
+    // documented install root, so the uninstall has to resolve that same path
+    // or the red button would clear a record without removing the launcher.
+    const closePaths = new Set()
     for (const id of ids) {
       const alias = providerLauncherAlias(id)
       // Omen stores its executable under `launcher`, not `runtime`; the shared
       // resolver combines both catalog shapes so every downloadable launcher is
       // actually removable.
-      metadataById[id] =
-        companionLauncherMetadata(id) ||
+      const metadata = companionLauncherMetadata(id) ||
         (alias !== id ? companionLauncherMetadata(alias) : null) ||
         null
+      metadataById[id] = metadata
       const record =
         communityLauncherRecord(id, communityRoot) ||
         (alias !== id ? communityLauncherRecord(alias, communityRoot) : null)
-      if (record?.executable) executableById[id] = record.executable
+      const executables = [
+        ...(metadata ? installedExecutables(metadata, process.env) : []),
+        ...(record?.executable ? [record.executable] : []),
+      ]
+      const uniqueExecutables = [...new Set(executables.filter(Boolean))]
+      if (uniqueExecutables.length > 0) executableById[id] = uniqueExecutables
+      for (const executable of uniqueExecutables) closePaths.add(executable)
       await closeCompanionLauncherForProvider(id)
       if (alias !== id) await closeCompanionLauncherForProvider(alias)
     }
+    // A launcher opened in an earlier session is not in providerLaunchers, and
+    // an imported community launcher has no catalog process name. Close by the
+    // exact recorded paths before deleting so Windows releases the folder.
+    await closeLauncherExecutablePaths(closePaths)
 
     const result = await removeProviderLaunchers({
       providerIds: ids,
@@ -9942,7 +10094,7 @@ function registerIpc() {
   ipcMain.handle('arc:launcher-install', (_event, payload) => launcherInstall(payload))
 
   // The end of VAULTED's own season download for an online-only season: open
-  // that season's other launcher off-screen so its prepare/download starts.
+  // that season's other launcher open so its prepare/download starts.
   ipcMain.handle('arc:start-companion-download', (_event, providerId, folder) =>
     startCompanionDownload(providerId, folder),
   )
@@ -10288,8 +10440,13 @@ function registerIpc() {
       if (gameServerState) await stopGameServer()
       else await stopStaleVaultedClients()
     }
+    // Do not call Stop successful just because a tracked entry or a PID was
+    // found. Re-scan the game images after every kill: a protected process or
+    // a relaunch during launcher shutdown must keep the card on Running.
+    const remainingGame = await processPidsByImage(FORTNITE_GAME_IMAGES)
+    const gameGone = remainingGame.length === 0 && !running.has(id)
     return {
-      closed: Boolean(entry || gameClosed || launcherClosed || injectors.length),
+      closed: gameGone,
       providerId: companionId || null,
     }
   })
@@ -10415,17 +10572,14 @@ function registerIpc() {
     const result = parent ? await dialog.showOpenDialog(parent, options) : await dialog.showOpenDialog(options)
     if (result.canceled || result.filePaths.length === 0) return null
 
-    const picked = result.filePaths[0]
-    const executable = findExecutable(picked)
-    if (!executable) {
-      return {
-        ok: false,
-        error: 'FortniteClient-Win64-Shipping.exe was not found in that folder. Pick the build root or its FortniteGame\\Binaries\\Win64 folder.',
-      }
-    }
-
-    return { ok: true, folder: folderForExecutable(executable), executable }
+    return resolveBuildFolder(result.filePaths[0])
   })
+
+  // A typed Add Build path is verified with the same exact client check as the
+  // native picker. Returning the executable VAULTED found lets the renderer
+  // link a real install instead of reporting success for a folder that has no
+  // Fortnite client in it.
+  ipcMain.handle('arc:resolve-build-folder', (_event, folder) => resolveBuildFolder(folder))
 
   ipcMain.handle('arc:build-size', (_event, folder) => {
     if (typeof folder !== 'string' || !folder.trim()) return null

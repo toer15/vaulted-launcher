@@ -16,6 +16,7 @@ import {
 import { formatEtaClock, formatSpeed, formatTransferProgress } from '../lib/downloadSize'
 import type { HubLauncher } from '../lib/launcherHub'
 import type { HubView } from '../lib/hubView'
+import { LivePlayerCount } from './LivePlayerCount'
 
 interface HubDownloadsViewProps {
   launchers: HubLauncher[]
@@ -148,6 +149,8 @@ export function HubDownloadsView({
                     </span>
                   </div>
 
+                  <LivePlayerCount launcher={launcher} className="relative mt-3" />
+
                   {failed ? (
                     <div className="relative mt-3 flex flex-wrap items-center gap-2 rounded-xl border border-rose-400/20 bg-rose-500/[0.06] px-3 py-2">
                       <p className="min-w-0 flex-1 text-[9.5px] leading-relaxed text-rose-100/80">
@@ -235,6 +238,7 @@ export function HubDownloadsView({
                   <p className="truncate text-[11px] font-semibold text-white">{launcher.name}</p>
                   <p className="flex items-center gap-1 text-[8px] text-emerald-300/75">
                     <CheckCircle2 className="h-2.5 w-2.5" /> {isRunning ? 'Running' : 'Installed'}
+                    <LivePlayerCount launcher={launcher} inline className="text-fog/40" />
                   </p>
                 </div>
                 <button
@@ -300,7 +304,8 @@ export function HubDownloadsView({
             the same SFX and Defender gates before importing it.
           </p>
           <div className="mt-3 grid grid-cols-2 gap-2 xl:grid-cols-3">
-            {discordLaunchers.map((launcher) => (
+            {discordLaunchers.map((launcher) => {
+              return (
               <div
                 key={launcher.key}
                 className="flex items-center gap-2 rounded-xl border border-white/[0.065] bg-[#101326]/80 p-2.5"
@@ -316,6 +321,7 @@ export function HubDownloadsView({
                 <div className="min-w-0 flex-1">
                   <p className="truncate text-[10.5px] font-semibold text-white">{launcher.name}</p>
                   <p className="truncate text-[8px] text-fog/45">{launcher.supportLine}</p>
+                  <LivePlayerCount launcher={launcher} inline className="mt-0.5 block text-[8px] text-fog/40" />
                 </div>
                 <button
                   type="button"
@@ -325,7 +331,8 @@ export function HubDownloadsView({
                   <Upload className="h-3 w-3" /> Import
                 </button>
               </div>
-            ))}
+              )
+            })}
           </div>
         </section>
       )}

@@ -4,6 +4,7 @@ import { seasonImageFor } from '../lib/art'
 import { cx } from '../lib/cx'
 import { formatEtaClock, formatSpeed, formatTransferProgress } from '../lib/downloadSize'
 import type { HubLauncher } from '../lib/launcherHub'
+import { LivePlayerCount } from './LivePlayerCount'
 
 interface LauncherCardProps {
   launcher: HubLauncher
@@ -11,6 +12,10 @@ interface LauncherCardProps {
   running?: boolean
   closing?: boolean
   deleting?: boolean
+  /** False until the first live-status poll has settled. */
+  liveStatusChecked?: boolean
+  /** True when the last live-status poll failed; counts are not current. */
+  liveStatusError?: boolean
   onInstall: (launcher: HubLauncher) => void
   onOpen: (launcher: HubLauncher) => void
   onClose: (launcher: HubLauncher) => void
@@ -24,6 +29,8 @@ export function LauncherCard({
   running = false,
   closing = false,
   deleting = false,
+  liveStatusChecked = true,
+  liveStatusError = false,
   onInstall,
   onOpen,
   onClose,
@@ -143,6 +150,13 @@ export function LauncherCard({
             </p>
           </div>
         </div>
+
+        <LivePlayerCount
+          launcher={launcher}
+          className="mt-1.5"
+          liveStatusChecked={liveStatusChecked}
+          liveStatusError={liveStatusError}
+        />
 
         <div className="mt-2 flex min-w-0 items-center gap-1.5 text-[8.5px] text-fog/60">
           <span className="grid h-3.5 w-3.5 shrink-0 place-items-center rounded-[4px] border border-white/[0.08] bg-white/[0.035]">

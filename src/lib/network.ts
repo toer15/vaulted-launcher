@@ -10,6 +10,7 @@
 import defaultBuilds from '../assets/builds.json'
 import { FRIENDS_API_BASE, type LobbyInfo } from './friends'
 import type { OnlineProviderConfig, ProviderLiveStatus, ShopEquipped } from '../types'
+import { normalizeProviderLiveStatuses } from './providerLiveStatus'
 
 export const API_BASE =
   'https://site-c377de5341934c84b54b325555448242.freebuff.page'
@@ -507,51 +508,7 @@ export async function fetchCommunityServers(query: CommunityServerQuery = {}): P
 /** Refresh global backend health/population through the trusted main process. */
 export async function fetchProviderLiveStatuses(): Promise<Record<string, ProviderLiveStatus>> {
   const result = await window.arc?.providerLiveStatus?.()
-  if (!result || typeof result !== 'object') return {}
-  const statuses: Record<string, ProviderLiveStatus> = {}
-  for (const [providerId, value] of Object.entries(result)) {
-    const raw = value as Partial<ProviderLiveStatus>
-    if (!providerId || typeof raw !== 'object' || raw === null) continue
-    const online = raw.online === true
-    const players = Number(raw.players)
-    const communityPlayers = Number(raw.communityPlayers)
-    const servers = Number(raw.servers)
-    const pingMs = Number(raw.pingMs)
-    const populationSource =
-      raw.populationSource === 'provider' ||
-      raw.populationSource === 'discord' ||
-      raw.populationSource === 'directory'
-        ? raw.populationSource
-        : undefined
-    statuses[providerId] = {
-      providerId,
-      online,
-      players: online && Number.isFinite(players) && players >= 0 ? Math.floor(players) : undefined,
-      communityPlayers:
-        online && Number.isFinite(communityPlayers) && communityPlayers >= 0
-          ? Math.floor(communityPlayers)
-          : undefined,
-      populationSource,
-      populationLabel:
-        typeof raw.populationLabel === 'string' && raw.populationLabel.trim()
-          ? raw.populationLabel.trim().slice(0, 32)
-          : undefined,
-      servers: online
-        ? Number.isFinite(servers) && servers > 0
-          ? Math.floor(servers)
-          : 1
-        : 0,
-      pingMs: Number.isFinite(pingMs) && pingMs >= 0 ? Math.round(pingMs) : undefined,
-      liveSeasonId:
-        typeof raw.liveSeasonId === 'string' && /^ch\d{1,2}-s\d{1,2}$/.test(raw.liveSeasonId)
-          ? raw.liveSeasonId
-          : undefined,
-      reason:
-        typeof raw.reason === 'string' && raw.reason.trim() ? raw.reason.trim().slice(0, 240) : undefined,
-      checkedAt: typeof raw.checkedAt === 'string' ? raw.checkedAt : new Date().toISOString(),
-    }
-  }
-  return statuses
+  return normalizeProviderLiveStatuses(result)
 }
 
 export async function fetchActive(): Promise<ActiveCounts> {

@@ -1,6 +1,7 @@
 export type HubView =
   | 'home'
   | 'launchers'
+  | 'online-launchers'
   | 'downloads'
   | 'library'
   | 'community'

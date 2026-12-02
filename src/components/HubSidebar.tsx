@@ -5,6 +5,7 @@ import {
   Library,
   LogIn,
   LogOut,
+  Radio,
   Settings2,
   Store,
   Users,
@@ -31,7 +32,8 @@ interface HubSidebarProps {
 
 const NAV: Array<{ id: HubView; label: string; icon: typeof Home }> = [
   { id: 'home', label: 'Home', icon: Home },
-  { id: 'launchers', label: 'Launchers', icon: LayoutGrid },
+  { id: 'launchers', label: 'All Launchers', icon: LayoutGrid },
+  { id: 'online-launchers', label: 'All Online Launchers', icon: Radio },
   { id: 'downloads', label: 'Downloads', icon: Download },
   { id: 'library', label: 'Library', icon: Library },
   { id: 'community', label: 'Community', icon: Users },
@@ -74,7 +76,11 @@ export function HubSidebar({
           const Icon = item.icon
           const active = view === item.id
           const badge =
-            item.id === 'downloads' ? downloadsCount : item.id === 'library' ? installedCount : 0
+            item.id === 'downloads'
+              ? downloadsCount
+              : item.id === 'library'
+                ? installedCount
+                : 0
           return (
             <button
               key={item.id}

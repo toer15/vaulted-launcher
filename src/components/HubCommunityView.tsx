@@ -11,8 +11,9 @@ import {
   X,
 } from 'lucide-react'
 import { cx } from '../lib/cx'
-import type { HubLauncher } from '../lib/launcherHub'
+import { livePlayerTotal, type HubLauncher } from '../lib/launcherHub'
 import type { HubView } from '../lib/hubView'
+import { LivePlayerCount } from './LivePlayerCount'
 
 interface HubCommunityViewProps {
   launchers: HubLauncher[]
@@ -24,6 +25,10 @@ interface HubCommunityViewProps {
   runningProviderIds: Set<string>
   closingLauncherKey: string | null
   deletingLauncherKey: string | null
+  /** False until the first live-status poll has settled. */
+  liveStatusChecked?: boolean
+  /** True when the last live-status poll failed; counts are not current. */
+  liveStatusError?: boolean
 }
 
 export function HubCommunityView({
@@ -36,13 +41,13 @@ export function HubCommunityView({
   runningProviderIds,
   closingLauncherKey,
   deletingLauncherKey,
+  liveStatusChecked = true,
+  liveStatusError = false,
 }: HubCommunityViewProps) {
   const communities = launchers.filter((launcher) => Boolean(launcher.discordUrl))
-  const online = launchers.filter((launcher) => launcher.status === 'ONLINE')
-  const players = launchers.reduce(
-    (total, launcher) => total + (launcher.live?.players ?? launcher.live?.communityPlayers ?? 0),
-    0,
-  )
+  const liveSettled = liveStatusChecked && !liveStatusError
+  const online = liveSettled ? launchers.filter((launcher) => launcher.status === 'ONLINE') : []
+  const players = liveSettled ? livePlayerTotal(launchers) : 0
 
   return (
     <div className="h-full min-h-0 min-w-0 overflow-y-auto pr-1">
@@ -81,10 +86,16 @@ export function HubCommunityView({
               <div className="flex gap-5 border-l border-white/10 pl-5">
                 <div>
                   <p className="font-display text-[22px] font-bold leading-none text-white">
-                    {players > 0 ? players.toLocaleString() : online.length}
+                    {!liveSettled ? '—' : players > 0 ? players.toLocaleString() : online.length}
                   </p>
                   <p className="mt-1 text-[8px] uppercase tracking-[0.13em] text-fog/45">
-                    {players > 0 ? 'Players' : 'Online routes'}
+                    {!liveSettled
+                      ? liveStatusError
+                        ? 'Live status unavailable'
+                        : 'Checking live'
+                      : players > 0
+                        ? 'Players'
+                        : 'Online routes'}
                   </p>
                 </div>
                 <div>
@@ -147,6 +158,12 @@ export function HubCommunityView({
                 <p className="relative mt-2.5 line-clamp-2 text-[9px] leading-snug text-fog/55">
                   {launcher.tagline}
                 </p>
+                <LivePlayerCount
+                  launcher={launcher}
+                  className="relative mt-2"
+                  liveStatusChecked={liveStatusChecked}
+                  liveStatusError={liveStatusError}
+                />
                 <div className="relative mt-2.5 flex gap-1.5">
                   <button
                     type="button"

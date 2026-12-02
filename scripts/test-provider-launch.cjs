@@ -279,8 +279,8 @@ function testRetracPendingLaunchRouting() {
   assert.match(main, /launchArguments\(runtimeMetadata, version\)/, 'the Retrac CLI must receive its manifest flag')
   assert.match(
     main,
-    /registerProviderLauncher\(id, launch\.child(?:, \{[^}]*\})?\)\r?\n\s*startCompanionWindowHider\(id, launch\.child\.pid\)\r?\n\s*startCompanionSessionMonitor\(id, current\)/,
-    'the opened Retrac process must be hidden and tracked for auto-close',
+    /registerProviderLauncher\(id, launch\.child(?:, \{[^}]*\})?\)[\s\S]{0,700}?showCompanionLauncherProcess\(\s*launch\.child\.pid[\s\S]{0,700}?startCompanionSessionMonitor\(id, current\)/,
+    'the opened Retrac process must be visible and tracked for auto-close',
   )
   const stopAt = main.indexOf("ipcMain.handle('arc:close-build'")
   const stopBody = main.slice(stopAt, main.indexOf("ipcMain.handle('arc:lan-ip'", stopAt))

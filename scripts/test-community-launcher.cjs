@@ -6,7 +6,7 @@
  *    Windows Defender pass, and never when it is a local LawinServer/127.0.0.1
  *    backend;
  *  - the installed executable is recorded per provider and only that provider
- *    can launch it, hidden;
+ *    can launch it visibly and keep it open;
  *  - the renderer offers Step 1 (Discord) then Step 2 (select/drop launcher);
  *  - the existing local-server ban and installer gate are untouched.
  */
@@ -159,17 +159,17 @@ assert.match(
   'imported launchers live under %LOCALAPPDATA%\\VAULTED\\community-launchers',
 )
 assert.match(main, /migrateCommunityLauncherStore/, 'an earlier userData store is carried over once')
-assert.match(main, /VAULTED_COMMUNITY_LAUNCHER/, 'the hidden launcher is told it runs for VAULTED')
+assert.match(main, /VAULTED_COMMUNITY_LAUNCHER/, 'the visible launcher is told it runs for VAULTED')
 assert.match(main, /VAULTED_GAME_DIR/, 'Start hands the launcher the installed build folder')
 assert.match(
   main,
   /startCompanionLauncher\(providerId, \{ folder \}\)/,
-  'Start passes the installed build folder into the hidden launcher',
+  'Start passes the installed build folder into the visible launcher',
 )
 assert.match(
   main,
-  /let imported = await startImportedCommunityLauncher\(id, \{[\s\S]{0,80}?launchOptions,[\s\S]{0,80}?hidden: true/,
-  'Play routes a community season straight to the hidden imported launcher',
+  /let imported = await startImportedCommunityLauncher\(id, \{[\s\S]{0,80}?launchOptions,[\s\S]{0,80}?hidden: false/,
+  'Play opens the imported community launcher and keeps it visible',
 )
 assert.match(main, /startImportedCommunityLauncher/)
 assert.match(
@@ -195,7 +195,7 @@ assert.match(main, /communityLauncherExecutable\(id, communityLauncherRoot\(\)\)
 assert.match(main, /community: true/, 'a Discord season without its launcher reports the missing launcher')
 assert.match(
   main,
-  /void showCompanionLauncher\(child\.pid\)/,
+  /const shown = await showCompanionLauncherProcess\(child\.pid, launcherNames, \{\s*attempts: \d+\s*\}\)/,
   'the community launcher opens visibly for its one-time sign-in',
 )
 assert.match(
@@ -379,7 +379,7 @@ assert.match(
 assert.match(
   mainSource,
   /launcherSignInState\(prepared\.port,[\s\S]{0,80}?\)[\s\S]{0,900}?signInRequired: true/,
-  'a prepared launcher on its sign-in page must be revealed, not hidden',
+  'a prepared launcher on its sign-in page must be revealed and kept open',
 )
 assert.match(
   mainSource,
@@ -632,7 +632,7 @@ checkPortableLauncher()
   .then(checkDiscordHostedLaunch)
   .then(() => {
     console.log(
-      'community launcher checks passed: LawinServer/127.0.0.1 refusal, Downloads detection, silent switches, portable .exe copied with the folder and companions it ships with, without reinstalling, Start handing the season folder to the hidden launcher, auto-discovery of installed/downloaded launchers through the same safety scan, a 24/7 route for verified ONLINE · DISCORD seasons that never reports "No live server available", provider-scoped executable record, two-step Discord UI, and an unchanged installer/local-server ban',
+      'community launcher checks passed: LawinServer/127.0.0.1 refusal, Downloads detection, silent switches, portable .exe copied with the folder and companions it ships with, without reinstalling, Start handing the season folder to the visible launcher, auto-discovery of installed/downloaded launchers through the same safety scan, a 24/7 route for verified ONLINE · DISCORD seasons that never reports "No live server available", provider-scoped executable record, two-step Discord UI, and an unchanged installer/local-server ban',
     )
   })
   .catch((error) => {

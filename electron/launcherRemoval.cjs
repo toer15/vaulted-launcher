@@ -14,8 +14,8 @@ const { execFile } = require('node:child_process')
  * Every removal target is then reduced to a top-level install folder inside a
  * known per-user container (LocalAppData, Programs, Program Files) or to
  * VAULTED's own community-launcher staging folder. A launcher executable that
- * sits directly in a shared container is refused instead of deleting the
- * container itself.
+ * sits directly in a shared container is removed by exact file only: the
+ * shared container itself is never a deletion target.
  */
 
 const PROVIDER_ID = /^[a-z0-9][a-z0-9-]{1,40}$/
@@ -165,12 +165,58 @@ function addTarget(targets, folder, providerId, elevated = false) {
   targets.set(target, { folder: target, providerIds: new Set([providerId]), elevated })
 }
 
+/**
+ * The exact executable is the safe fallback when its folder is shared. It is
+ * still resolved from catalog metadata or a VAULTED-owned import record, never
+ * from the renderer, and only a file inside a known install container or the
+ * community staging root is eligible. The container itself is never deleted.
+ */
+function safeExecutableFile(file, metadata, providerId, env, communityRoot, options = {}) {
+  const target = resolved(file)
+  if (!/\.exe$/i.test(target)) return false
+  const roots = [...installContainers(env), communityRoot].filter(Boolean)
+  if (!roots.some((root) => isInside(root, target))) return false
+  // The main process supplies an exact path only after resolving it from the
+  // bundled catalog or a VAULTED-owned import record. That record path is
+  // trusted for exact-file removal because an installer can choose a launcher
+  // name unrelated to its provider id. Paths that came only from catalog
+  // metadata still have to carry the provider's name.
+  if (options.trusted === true) return true
+  const name = path.basename(target).toLowerCase()
+  if (
+    (metadata?.executableNames || []).some(
+      (executableName) => String(executableName || '').toLowerCase() === name,
+    )
+  ) {
+    return true
+  }
+  const base = path.basename(target, path.extname(target)).toLowerCase().replace(/[^a-z0-9]+/g, '')
+  if (!base) return false
+  for (const token of providerTokens(metadata, providerId)) {
+    if (base.includes(token) || token.includes(base)) return true
+  }
+  return false
+}
+
+function addFileTarget(fileTargets, providerFileTargets, file, providerId, elevated = false) {
+  const target = resolved(file)
+  if (!fileTargets.has(target)) {
+    fileTargets.set(target, { file: target, providerIds: new Set([providerId]), elevated })
+  } else {
+    const current = fileTargets.get(target)
+    current.providerIds.add(providerId)
+    current.elevated = current.elevated || elevated
+  }
+  providerFileTargets.get(providerId).add(target)
+}
+
 function psLiteral(value) {
   return `'${String(value).replace(/'/g, "''")}'`
 }
 
-/** Remove a folder that Windows protects with one UAC-approved PowerShell. */
-function elevatedRemove(folder) {
+/** Remove a folder or exact file Windows protects with one UAC-approved PowerShell. */
+function elevatedRemove(folder, options = {}) {
+  const recursive = options.recursive !== false
   const scriptPath = path.join(
     os.tmpdir(),
     `vaulted-remove-${process.pid}-${crypto.randomBytes(6).toString('hex')}.ps1`,
@@ -178,7 +224,7 @@ function elevatedRemove(folder) {
   const script = [
     "$ErrorActionPreference = 'Stop'",
     `$target = ${psLiteral(folder)}`,
-    'if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force }',
+    `if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target ${recursive ? '-Recurse ' : ''}-Force }`,
   ].join('\n')
   try {
     fs.writeFileSync(scriptPath, `${script}\n`, 'utf8')
@@ -234,8 +280,10 @@ async function removeFolder(folder, elevated) {
     await fs.promises.rm(folder, {
       recursive: true,
       force: false,
-      maxRetries: 2,
-      retryDelay: 200,
+      // A just-closed launcher can keep a DLL or log handle for a moment.
+      // Give Windows a few hundred milliseconds, not one failed click.
+      maxRetries: 4,
+      retryDelay: 250,
     })
   } catch (error) {
     const code = String(error?.code || '')
@@ -251,18 +299,50 @@ async function removeFolder(folder, elevated) {
   }
 }
 
+async function removeFile(file, elevated) {
+  for (let attempt = 0; attempt < 4; attempt += 1) {
+    try {
+      await fs.promises.unlink(file)
+      return
+    } catch (error) {
+      const code = String(error?.code || '')
+      if (attempt < 3 && (code === 'EPERM' || code === 'EACCES' || code === 'EBUSY')) {
+        await new Promise((resolve) => setTimeout(resolve, 250))
+        continue
+      }
+      if (
+        elevated &&
+        process.platform === 'win32' &&
+        (code === 'EPERM' || code === 'EACCES')
+      ) {
+        await elevatedRemove(file, { recursive: false })
+        return
+      }
+      throw error
+    }
+  }
+}
+
 function removalTargets(options = {}) {
   const providerIds = [...new Set((options.providerIds || []).map(normalizeId).filter(Boolean))]
   const communityRoot = options.communityRoot ? resolved(options.communityRoot) : ''
   const runtimeRoot = options.runtimeRoot ? resolved(options.runtimeRoot) : ''
   const env = options.env || process.env
   const targets = new Map()
+  const fileTargets = new Map()
   const providerTargets = new Map()
+  const providerFileTargets = new Map()
   const cacheFolders = new Map()
-  const unresolvedProviderIds = new Set()
+  // Keep the exact executable paths that could not be reduced to a safe
+  // install folder. A later provider in the same group may remove the folder
+  // that contains one of these, so the removal pass re-checks existence
+  // instead of failing immediately.
+  const unresolvedExecutablesByProvider = new Map()
 
   for (const providerId of providerIds) {
     providerTargets.set(providerId, new Set())
+    providerFileTargets.set(providerId, new Set())
+    unresolvedExecutablesByProvider.set(providerId, new Set())
     const metadata = options.metadataById?.[providerId] || null
     const executables = new Set()
     for (const executable of metadata?.installedExecutables || []) {
@@ -270,8 +350,14 @@ function removalTargets(options = {}) {
       const expanded = expandEnvironmentPath(executable, env)
       if (path.isAbsolute(expanded)) executables.add(expanded)
     }
-    if (typeof options.executableById?.[providerId] === 'string') {
-      executables.add(options.executableById[providerId])
+    const provided = options.executableById?.[providerId]
+    const trustedPaths = new Set()
+    for (const executable of Array.isArray(provided) ? provided : [provided]) {
+      if (typeof executable !== 'string') continue
+      const expanded = expandEnvironmentPath(executable, env)
+      if (!path.isAbsolute(expanded)) continue
+      executables.add(expanded)
+      trustedPaths.add(resolved(expanded))
     }
     for (const executable of executables) {
       const exists = fs.existsSync(executable)
@@ -280,10 +366,27 @@ function removalTargets(options = {}) {
         env,
       })
       if (!folder) {
-        // A real executable that cannot be reduced to a safe install folder is
-        // not a successful deletion. Report it instead of clearing the record
-        // while the launcher stays on disk.
-        if (exists) unresolvedProviderIds.add(providerId)
+        // A real executable in a shared or unrecognized folder cannot be
+        // reduced to a whole-folder target. Remove that exact verified .exe
+        // instead of leaving the red button unable to uninstall anything; the
+        // shared container itself is never selected as a target.
+        if (exists) {
+          if (
+            safeExecutableFile(executable, metadata, providerId, env, communityRoot, {
+              trusted: trustedPaths.has(resolved(executable)),
+            })
+          ) {
+            addFileTarget(
+              fileTargets,
+              providerFileTargets,
+              executable,
+              providerId,
+              isProgramFilesFolder(resolved(executable), env),
+            )
+          } else {
+            unresolvedExecutablesByProvider.get(providerId).add(resolved(executable))
+          }
+        }
         continue
       }
       addTarget(targets, folder, providerId, isProgramFilesFolder(folder, env))
@@ -308,7 +411,15 @@ function removalTargets(options = {}) {
     }
   }
 
-  return { providerIds, targets, providerTargets, cacheFolders, unresolvedProviderIds }
+  return {
+    providerIds,
+    targets,
+    fileTargets,
+    providerTargets,
+    providerFileTargets,
+    cacheFolders,
+    unresolvedExecutablesByProvider,
+  }
 }
 
 function friendlyRemovalError(error) {
@@ -320,8 +431,15 @@ function friendlyRemovalError(error) {
 }
 
 async function removeProviderLaunchers(options = {}) {
-  const { providerIds, targets, providerTargets, cacheFolders, unresolvedProviderIds } =
-    removalTargets(options)
+  const {
+    providerIds,
+    targets,
+    fileTargets,
+    providerTargets,
+    providerFileTargets,
+    cacheFolders,
+    unresolvedExecutablesByProvider,
+  } = removalTargets(options)
   const failures = []
   const cleanProviderIds = []
   const removedTargets = new Set()
@@ -330,14 +448,6 @@ async function removeProviderLaunchers(options = {}) {
   for (const providerId of providerIds) {
     let failed = false
     let removedCount = 0
-    if (unresolvedProviderIds.has(providerId)) {
-      failures.push({
-        providerId,
-        reason:
-          'Windows found the launcher executable in a shared folder that VAULTED will not delete. Uninstall it from Windows Settings, then try again.',
-      })
-      continue
-    }
     for (const folder of providerTargets.get(providerId) || []) {
       const target = targets.get(folder)
       if (!target) continue
@@ -360,6 +470,52 @@ async function removeProviderLaunchers(options = {}) {
         })
         break
       }
+    }
+    // A provider can expose more than one executable (a newly installed path
+    // next to an old leftover). Remove every safe install folder first, then
+    // remove any exact executable whose folder was shared or unrecognized.
+    if (!failed) {
+      for (const file of providerFileTargets.get(providerId) || []) {
+        const target = fileTargets.get(file)
+        if (!target || !fs.existsSync(file)) continue
+        try {
+          const stat = await fs.promises.lstat(file)
+          if (!stat.isFile()) {
+            throw Object.assign(new Error('The launcher executable is not a file.'), {
+              code: 'ENOTFILE',
+            })
+          }
+          await removeFile(file, target.elevated)
+          removedTargets.add(file)
+          removedCount += 1
+        } catch (error) {
+          failed = true
+          failures.push({
+            providerId,
+            reason:
+              error?.code === 'ELEVATION'
+                ? error instanceof Error
+                  ? error.message
+                  : 'Administrator approval was required to remove this launcher.'
+                : 'Windows would not remove this launcher executable. Close it, then try again.',
+          })
+          break
+        }
+      }
+    }
+    // Check only the truly unresolved executables that were not scheduled for
+    // exact-file removal. A file inside a folder we just removed is gone and
+    // must not keep a successfully deleted launcher looking installed.
+    const unresolvedLeftover = [...(unresolvedExecutablesByProvider.get(providerId) || [])].some(
+      (executable) => fs.existsSync(executable),
+    )
+    if (unresolvedLeftover) {
+      failures.push({
+        providerId,
+        reason:
+          'Windows found the launcher executable in a location VAULTED will not delete automatically. Uninstall it from Windows Settings, then try again.',
+      })
+      continue
     }
     if (!failed) {
       const cache = cacheFolders.get(providerId)

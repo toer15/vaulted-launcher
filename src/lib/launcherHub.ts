@@ -122,6 +122,9 @@ const GROUP_ALIASES: Record<string, string> = {
   erbium: 'erbium',
   nocturno: 'nocturno',
   'reboot-community': 'reboot-community',
+  // Bundled local profiles are the same project as their hosted card. Fold
+  // them into it instead of showing a duplicate launcher in the catalog.
+  'ezfn-hybrid': 'ezfn',
 }
 
 const TAGLINES: Record<string, string> = {
@@ -144,7 +147,7 @@ const TAGLINES: Record<string, string> = {
   reef: 'A small, dedicated Chapter 2 Season 1 community.',
   'legacy-mp': 'A classic Chapter 2 Season 1 lobby hub.',
   horizon: 'A community-run Chapter 2 Season 2 route.',
-  'chapter-og': 'A community home for OG Chapter 2 matchmaking.',
+  'chapter-og': 'Chapter 2 Season 2, hosted with the original map and loot.',
   evo: 'Project EVO keeps a Chapter 2 Season 2 route online.',
   venom: 'A Discord community keeping Chapter 4 Season 4 alive.',
   slurp: 'A classic Chapter 2 Season 2 community hub.',
@@ -156,11 +159,18 @@ const TAGLINES: Record<string, string> = {
   carbon: 'A community build library and launcher for Chapter 4 and beyond.',
   erbium: 'Open-source universal server tools for classic Fortnite builds.',
   nocturno: 'Preserving the earliest Save the World versions.',
-  'reboot-community': 'Local-lobby project; VAULTED links its community but never starts its local backend.',
+  'reboot-community': 'Many seasons in one launcher, with player-hosted online servers.',
 }
 
 // Curated support badges match the verified hosted route shown by each
 // project. The underlying provider seasons still drive filtering and routing.
+// A card may need to avoid a precise build label when the project's public
+// sources disagree. The season and route remain unchanged; only the label is
+// made less specific than the shared season build.
+const SEASON_TAG_OVERRIDES: Record<string, string> = {
+  'chapter-og': 'Ch2 S2 · community build',
+}
+
 const SUPPORT_LINES: Record<string, string> = {
   era: 'Supports: Ch1 S6 · Rotating',
   'omen-official': 'Supports: Ch1 S3 · v3.6',
@@ -178,7 +188,7 @@ const SUPPORT_LINES: Record<string, string> = {
   carbon: 'Community builds · Ch4 S1+',
   erbium: 'Universal server · Ch1 S3–Ch5',
   nocturno: 'Save the World · v1.8',
-  'reboot-community': 'All chapters · local lobbies only',
+  'reboot-community': 'Many seasons · online servers',
 }
 
 const DISPLAY_NAMES: Record<string, string> = {
@@ -298,6 +308,22 @@ function seasonTag(season: SeasonInfo, build: Build | null): string {
   return label
 }
 
+/** Prefer a real game-player sample, then labelled community presence, over a bare health check. */
+function liveCountScore(live: ProviderLiveStatus | null): number {
+  if (!live) return 0
+  // An online alias always outranks an offline one, even if the latter still
+  // carries a stale player sample or its community presence.
+  const people = livePeoplePopulation(live)
+  if (live.online === true) {
+    if (people?.source === 'players') return 8
+    if (people?.source === 'community') return 7
+    return 4
+  }
+  if (people?.source === 'players') return 3
+  if (people?.source === 'community') return 2
+  return 1
+}
+
 function statusFor(
   provider: GlobalBackend,
   live: ProviderLiveStatus | null = provider.live ?? null,
@@ -326,7 +352,6 @@ export function buildLauncherCards(
 ): HubLauncher[] {
   const groups = new Map<string, GlobalBackend[]>()
   for (const provider of providers) {
-    if (provider.mode === 'download') continue
     if (provider.id === 'legacy-official') continue
     if (isBannedOnlineProvider(provider.id)) continue
     const key = groupFor(provider)
@@ -371,7 +396,10 @@ export function buildLauncherCards(
         .find((entry): entry is ProviderRuntimeProgress => Boolean(entry && entry.phase !== 'done')) ??
       null
     const live =
-      members.map((provider) => provider.live).find((entry): entry is ProviderLiveStatus => Boolean(entry)) ??
+      members
+        .map((provider) => provider.live)
+        .filter((entry): entry is ProviderLiveStatus => Boolean(entry))
+        .sort((left, right) => liveCountScore(right) - liveCountScore(left))[0] ??
       null
     const hasRuntime = members.some((provider) => Boolean(runtimeOf(provider)))
     const hasHosted = members.some((provider) => provider.mode === 'global_live')
@@ -397,6 +425,7 @@ export function buildLauncherCards(
     )
     const displayName = DISPLAY_NAMES[key] ?? (primary.name || primary.label)
     const siblings = Math.max(0, seasonIds.length - 1)
+    const displaySeasonTag = SEASON_TAG_OVERRIDES[key] ?? seasonTag(season, seasonBuild)
 
     cards.push({
       key,
@@ -409,11 +438,11 @@ export function buildLauncherCards(
       tagline: TAGLINES[key] ?? `${displayName} keeps a classic Fortnite season online.`,
       seasonIds,
       season,
-      seasonTag: seasonTag(season, seasonBuild),
+      seasonTag: displaySeasonTag,
       supportLine:
         SUPPORT_LINES[key] ??
         (seasonIds.length > 0
-          ? `Supports: ${seasonTag(season, seasonBuild)}${siblings > 0 ? ` · +${siblings}` : ''}`
+          ? `Supports: ${displaySeasonTag}${siblings > 0 ? ` · +${siblings}` : ''}`
           : 'Verified launcher'),
       routeLabel:
         hasRuntime || hasHosted
@@ -434,7 +463,7 @@ export function buildLauncherCards(
       website: primary.website ?? null,
       runtime,
       launcherLabel,
-      live: liveCapable ? live : null,
+      live,
       accent: CARD_ACCENTS[key] ?? season.accent,
       glyph: displayName
         .replace(/^Project\s+/i, '')
@@ -455,6 +484,56 @@ export function buildLauncherCards(
       left.name.localeCompare(right.name)
     )
   })
+}
+
+export interface LivePeopleSample {
+  count: number
+  source: 'players' | 'community'
+}
+
+/** The best positive population sample a provider (or alias group) reports. */
+export function livePeoplePopulation(live: ProviderLiveStatus | null): LivePeopleSample | null {
+  if (!live) return null
+  if (typeof live.players === 'number' && live.players > 0) {
+    return { count: live.players, source: 'players' }
+  }
+  if (typeof live.communityPlayers === 'number' && live.communityPlayers > 0) {
+    return { count: live.communityPlayers, source: 'community' }
+  }
+  return null
+}
+
+/**
+ * The population the online tab qualifies and sorts on. Cards may still show
+ * labelled community presence for an offline server; this helper deliberately
+ * returns zero there because that launcher is not online.
+ */
+export function launcherOnlinePopulation(launcher: HubLauncher): number {
+  const live = launcher.live
+  if (live?.online !== true) return 0
+  return livePeoplePopulation(live)?.count ?? 0
+}
+
+/** Every launcher that currently has people playing or active in its community. */
+export function launcherHasPeopleOnline(launcher: HubLauncher): boolean {
+  return launcherOnlinePopulation(launcher) > 0
+}
+
+/**
+ * In-game players across launchers that are actually online. An offline
+ * launcher's cached population is never added to a live total, even when the
+ * stale sample still carries a positive count.
+ */
+export function livePlayerTotal(launchers: HubLauncher[]): number {
+  let total = 0
+  for (const launcher of launchers) {
+    if (launcher.live?.online !== true) continue
+    const players = launcher.live.players
+    if (typeof players === 'number' && Number.isFinite(players) && players > 0) {
+      total += Math.floor(players)
+    }
+  }
+  return total
 }
 
 export function launcherSeasonLabel(id: string): string {

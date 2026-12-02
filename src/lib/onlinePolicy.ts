@@ -1,10 +1,10 @@
 /**
  * Providers that may never be used as a season's online route.
  *
- * Reboot Launcher always starts a bundled private local backend on 127.0.0.1.
- * That is not public matchmaking, even when Reboot joins a game server from
- * someone's server browser, so VAULTED refuses the whole launcher instead of
- * quietly starting a private lobby.
+ * Project Reboot runs its own launcher, local backend and player-hosted server
+ * browser outside VAULTED. VAULTED does not start that backend or launch the
+ * project, so Reboot stays out of season routes even though its players can
+ * join hosted game servers through Reboot itself.
  */
 export const BANNED_ONLINE_PROVIDER_IDS = ['reboot-official', 'reboot', 'echo'] as const
 

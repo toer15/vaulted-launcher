@@ -265,6 +265,8 @@ export interface CompanionDownloadResult {
   /** this handoff installed or imported the launcher itself */
   installedNow?: boolean
   alreadyRunning?: boolean
+  /** true only when the launcher's real window was shown on screen */
+  visible?: boolean
   /** the companion launcher opened visibly because its own account sign-in gates its download */
   signInRequired?: boolean
   pid?: number | null
@@ -401,7 +403,7 @@ export interface LauncherBridge {
     buildId?: string
     validateProvider?: boolean
   }): Promise<DownloadResult>
-  /** start the season's other launcher hidden after VAULTED installed its build */
+  /** open the season's other launcher after VAULTED installed its build */
   startCompanionDownload?(
     providerId: string,
     folder: string,
@@ -517,6 +519,10 @@ export interface LauncherBridge {
   linkBuildFolder?(): Promise<
     { ok: true; folder: string; executable: string } | { ok: false; error: string } | null
   >
+  /** verify a typed/pasted build folder without opening a picker */
+  resolveBuildFolder?(
+    folder: string,
+  ): Promise<{ ok: true; folder: string; executable: string } | { ok: false; error: string }>
   /** total bytes on disk for an installed build */
   buildSize?(folder: string): Promise<number | null>
   /** open an installed build in Windows Explorer */
@@ -638,7 +644,7 @@ export interface LauncherBridge {
     /** invite the in-app community dialog can show; never opened by VAULTED */
     inviteUrl?: string
   }>
-  stopProviderLauncher?(providerId: string): Promise<{ stopped: boolean }>
+  stopProviderLauncher?(providerId: string): Promise<{ stopped: boolean; survivors?: number }>
   deleteProviderLauncher?(payload: {
     providerIds: string[]
   }): Promise<ProviderLauncherRemoval>
@@ -1152,11 +1158,23 @@ export function subscribeCommunityBuildLinked(
   return window.arc?.onCommunityBuildLinked?.(callback) ?? (() => {})
 }
 
-export async function stopProviderLauncher(providerId: string): Promise<boolean> {
-  if (!window.arc?.stopProviderLauncher) return false
+/**
+ * Close a launcher and report whether any of its processes survived. A
+ * `stopped` value without a zero survivor count means a real close was
+ * attempted but the process is still running, so the UI must not claim success.
+ */
+export async function stopProviderLauncher(
+  providerId: string,
+): Promise<{ stopped: boolean; survivors: number }> {
+  if (!window.arc?.stopProviderLauncher) return { stopped: false, survivors: 0 }
   try {
     const result = await window.arc.stopProviderLauncher(providerId)
-    return result?.stopped === true
+    return {
+      stopped: result?.stopped === true,
+      survivors: Number.isFinite(Number(result?.survivors))
+        ? Math.max(0, Math.floor(Number(result?.survivors)))
+        : 0,
+    }
   } catch (error) {
     throw cleanIpcError(error)
   }
@@ -1253,6 +1271,34 @@ export async function pickExistingBuildFolder(): Promise<
     return await window.arc.linkBuildFolder()
   } catch (error) {
     throw cleanIpcError(error)
+  }
+}
+
+/**
+ * Verify a path from Add Build with the same client check as the native
+ * picker. On success the caller gets the canonical build root and the exact
+ * executable, never a guessed path.
+ */
+export async function resolveBuildFolder(
+  folder: string,
+): Promise<{ ok: true; folder: string; executable: string } | { ok: false; error: string }> {
+  if (!window.arc?.resolveBuildFolder) {
+    return { ok: false, error: 'Build folder checks need the desktop app.' }
+  }
+  try {
+    const result = await window.arc.resolveBuildFolder(folder)
+    if (!result || result.ok !== true) {
+      return {
+        ok: false,
+        error:
+          result && typeof result.error === 'string'
+            ? result.error
+            : 'That folder does not contain a Fortnite client.',
+      }
+    }
+    return result
+  } catch (error) {
+    return { ok: false, error: cleanIpcError(error).message }
   }
 }
 

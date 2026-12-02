@@ -27,6 +27,7 @@ import { AccountChip } from './AccountChip'
 import { BuildArt } from './BuildArt'
 import { artKeyFor } from '../lib/art'
 import { cx } from '../lib/cx'
+import { compactPlayerCount } from '../lib/livePlayerMetric'
 import { formatDownloadSize, formatEtaClock, formatSpeed, formatTransferProgress } from '../lib/downloadSize'
 import { lobbyPlayers } from '../lib/friends'
 import { openDiscordInvite } from '../lib/launch'
@@ -212,15 +213,8 @@ function playerCountLabel(players: number): string {
   return `${Math.max(0, Math.floor(players))} ${players === 1 ? 'player' : 'players'}`
 }
 
-function compactCount(value: number): string {
-  const count = Math.max(0, Math.floor(value))
-  return count >= 1000
-    ? new Intl.NumberFormat('en', { notation: 'compact', maximumFractionDigits: 1 }).format(count)
-    : String(count)
-}
-
 function communityCountLabel(players: number): string {
-  return `${compactCount(players)} online`
+  return `${compactPlayerCount(players)} online`
 }
 
 type ServerHealthState = 'up' | 'down' | 'checking' | 'link'

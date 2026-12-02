@@ -13,7 +13,45 @@
  */
 
 const DEFAULT_TIMEOUT_MS = 2500
-const DISCORD_TIMEOUT_MS = 1500
+const DISCORD_TIMEOUT_MS = 2000
+const DISCORD_CACHE_TTL_MS = 30_000
+const DISCORD_FAILURE_CACHE_TTL_MS = 5_000
+const DISCORD_MISSING_INVITE_TTL_MS = 5 * 60_000
+const DISCORD_MAX_CONCURRENT = 2
+const DISCORD_START_INTERVAL_MS = 250
+const discordPresenceCache = new Map()
+const discordPresenceInFlight = new Map()
+const discordMissingInvites = new Set()
+let discordActive = 0
+let lastDiscordStartAt = 0
+let discordCooldownUntil = 0
+const discordWaiters = []
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+async function withDiscordSlot(task, throttle = true) {
+  if (discordActive >= DISCORD_MAX_CONCURRENT) {
+    await new Promise((resolve) => discordWaiters.push(resolve))
+  } else {
+    discordActive += 1
+  }
+  try {
+    if (throttle) {
+      const cooldown = discordCooldownUntil - Date.now()
+      if (cooldown > 0) await sleep(cooldown + Math.floor(Math.random() * 200))
+      const gap = DISCORD_START_INTERVAL_MS - (Date.now() - lastDiscordStartAt)
+      if (gap > 0) await sleep(gap)
+      lastDiscordStartAt = Date.now()
+    }
+    return await task()
+  } finally {
+    const next = discordWaiters.shift()
+    if (next) next()
+    else discordActive -= 1
+  }
+}
 const PLAYER_KEYS = [
   'players',
   'playerCount',
@@ -41,6 +79,34 @@ function safeHttpUrl(value) {
 
 function isDiscordHost(url) {
   return Boolean(url && /(^|\.)discord(?:app)?\.(?:com|gg)$/i.test(url.hostname))
+}
+
+function discordPopulation(provider) {
+  const population = provider?.population
+  if (
+    population?.kind === 'discord' &&
+    typeof population.invite === 'string' &&
+    population.invite.trim()
+  ) {
+    return population
+  }
+  const direct = typeof provider?.discordGate?.inviteUrl === 'string'
+    ? provider.discordGate.inviteUrl.trim()
+    : ''
+  if (!direct) return population
+  try {
+    const url = new URL(direct)
+    if (!isDiscordHost(url)) return population
+    const match = /^\/(?:invite\/)?([A-Za-z0-9-]{2,64})\/?$/.exec(url.pathname)
+    if (!match) return population
+    return {
+      kind: 'discord',
+      invite: match[1],
+      label: provider?.discordGate?.label || 'Discord',
+    }
+  } catch {
+    return population
+  }
 }
 
 /** Read a dotted path out of a JSON payload, or undefined when absent. */
@@ -97,6 +163,28 @@ function objectAt(value) {
   return value && typeof value === 'object' && !Array.isArray(value) ? value : null
 }
 
+function arrayPlayerCount(value) {
+  if (!Array.isArray(value)) return undefined
+  let total = 0
+  let found = false
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const status = typeof entry.status === 'string' ? entry.status.trim().toLowerCase() : ''
+    if (status && (OFFLINE_STATUSES.has(status) || /ended|finished|complete/.test(status))) continue
+    for (const key of PLAYER_KEYS) {
+      const count = Array.isArray(entry[key])
+        ? Math.min(1_000_000, entry[key].length)
+        : finiteCount(entry[key])
+      if (count !== undefined) {
+        total += count
+        found = true
+        break
+      }
+    }
+  }
+  return found ? Math.min(1_000_000, total) : undefined
+}
+
 function playerCountFromPayload(payload) {
   const roots = [
     payload,
@@ -114,6 +202,10 @@ function playerCountFromPayload(payload) {
       const value = root[key]
       if (Array.isArray(value)) return Math.min(1_000_000, value.length)
       const count = finiteCount(value)
+      if (count !== undefined) return count
+    }
+    for (const key of ['matches', 'servers']) {
+      const count = arrayPlayerCount(root[key])
       if (count !== undefined) return count
     }
   }
@@ -150,26 +242,125 @@ async function readDiscordPresence(population, options = {}) {
       ? population.invite.trim()
       : ''
   if (!/^[A-Za-z0-9-]{2,64}$/.test(invite)) return undefined
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), DISCORD_TIMEOUT_MS)
-  try {
-    const response = await (options.fetchImpl || fetch)(
-      `https://discord.com/api/v10/invites/${encodeURIComponent(invite)}?with_counts=true`,
-      {
-        method: 'GET',
-        headers: { accept: 'application/json', 'user-agent': 'VAULTED-Launcher' },
-        cache: 'no-store',
-        signal: controller.signal,
-      },
-    )
-    if (!response.ok) return undefined
-    const payload = await response.json()
-    return finiteCount(payload?.approximate_presence_count)
-  } catch {
-    return undefined
-  } finally {
-    clearTimeout(timer)
+  const cacheable = !options.fetchImpl
+  let cached
+  if (cacheable) {
+    cached = discordPresenceCache.get(invite)
+    if (cached && Date.now() < cached.expiresAt) return cached.value
+    const existing = discordPresenceInFlight.get(invite)
+    // A stale successful sample is still useful: render it immediately and
+    // refresh it in the background. A failure must never erase it.
+    if (cached?.value !== undefined) {
+      if (!existing) {
+        const refresh = requestDiscordPresence(invite, options, cacheable)
+        discordPresenceInFlight.set(invite, refresh)
+        void refresh
+          .catch(() => undefined)
+          .finally(() => {
+            if (discordPresenceInFlight.get(invite) === refresh) {
+              discordPresenceInFlight.delete(invite)
+            }
+          })
+      }
+      return cached.value
+    }
+    if (existing) return existing
   }
+  return requestDiscordPresence(invite, options, cacheable)
+}
+
+async function requestDiscordPresence(invite, options, cacheable) {
+  const pending = (async () => {
+    const url = `https://discord.com/api/v10/invites/${encodeURIComponent(invite)}?with_counts=true`
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      try {
+        const response = await withDiscordSlot(async () => {
+          const controller = new AbortController()
+          const timer = setTimeout(() => controller.abort(), DISCORD_TIMEOUT_MS)
+          try {
+            return await (options.fetchImpl || fetch)(url, {
+              method: 'GET',
+              headers: { accept: 'application/json', 'user-agent': 'VAULTED-Launcher' },
+              cache: 'no-store',
+              signal: controller.signal,
+            })
+          } finally {
+            clearTimeout(timer)
+          }
+        }, cacheable)
+        if (response.status === 404) {
+          // A deleted/invalid invite is not a transient failure. Retrying it
+          // three times every poll needlessly burns the shared Discord limit
+          // and can starve the cards whose invites are healthy.
+          discordMissingInvites.add(invite)
+          if (cacheable) cacheDiscordFailure(invite, DISCORD_MISSING_INVITE_TTL_MS, true)
+          return undefined
+        }
+        if (response.status === 429 && attempt < 2) {
+          const retryAfter = Number(response.headers.get('retry-after'))
+          const wait = Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(2_000, retryAfter * 1_000)
+            : 750 * 2 ** attempt
+          discordCooldownUntil = Math.max(discordCooldownUntil, Date.now() + wait)
+          await sleep(
+            wait + Math.floor(Math.random() * 250),
+          )
+          continue
+        }
+        if (!response.ok) {
+          if (cacheable) cacheDiscordFailure(invite)
+          return undefined
+        }
+        const payload = await response.json()
+        const value = finiteCount(payload?.approximate_presence_count)
+        if (value === undefined) {
+          // A 200 response without the field is still a failed sample. Preserve
+          // any previous good count rather than replacing it with no data.
+          if (cacheable) cacheDiscordFailure(invite)
+          return undefined
+        }
+        discordMissingInvites.delete(invite)
+        if (cacheable) {
+          discordPresenceCache.set(invite, {
+            value,
+            expiresAt: Date.now() + DISCORD_CACHE_TTL_MS,
+          })
+        }
+        return value
+      } catch {
+        if (attempt < 2) {
+          await sleep(250 * (attempt + 1) + Math.floor(Math.random() * 150))
+          continue
+        }
+        return undefined
+      }
+    }
+    return undefined
+  })()
+  if (cacheable) discordPresenceInFlight.set(invite, pending)
+  try {
+    return await pending
+  } finally {
+    if (cacheable) discordPresenceInFlight.delete(invite)
+  }
+}
+
+function cacheDiscordFailure(invite, ttl = DISCORD_FAILURE_CACHE_TTL_MS, missing = false) {
+  // Keep the last good presence count through a temporary 429/network failure;
+  // retry it quietly after the short failure window instead of showing no data.
+  const previous = discordPresenceCache.get(invite)
+  discordPresenceCache.set(invite, {
+    value: previous?.value,
+    expiresAt: Date.now() + ttl,
+    missing,
+  })
+}
+
+function discordInviteMissing(invite) {
+  return Boolean(
+    invite &&
+      (discordMissingInvites.has(invite) || discordPresenceCache.get(invite)?.missing === true),
+  )
 }
 
 function serverCountFromPayload(payload) {
@@ -241,12 +432,42 @@ async function probeProviderStatus(provider, options = {}) {
     : configuredStatus ||
       (launcherSite && !isDiscordHost(launcherSite) ? launcherSite : null)
   const checkedAt = new Date().toISOString()
-  if (!providerId || !url) {
+  if (!providerId) {
     return {
       providerId,
       online: false,
       servers: 0,
       serverData: false,
+      reason: 'No provider id was supplied.',
+      checkedAt,
+    }
+  }
+  const population = discordPopulation(provider)
+  const populationExpected =
+    typeof population?.invite === 'string' && population.invite.trim().length > 0
+  const presenceFields = async () => {
+    const communityPlayers = await readDiscordPresence(population, options)
+    const missing = populationExpected && communityPlayers === undefined &&
+      discordInviteMissing(population?.invite)
+    return {
+      ...(populationExpected ? { populationExpected: true } : {}),
+      ...(missing ? { populationMissing: true } : {}),
+      ...(communityPlayers !== undefined
+        ? {
+            communityPlayers,
+            populationSource: 'discord',
+            populationLabel: population?.label || 'Discord',
+          }
+        : {}),
+    }
+  }
+  if (!url) {
+    return {
+      providerId,
+      online: false,
+      servers: 0,
+      serverData: false,
+      ...(await presenceFields()),
       reason: discoveryOnly
         ? 'This project is discovery only (a Discord/website gate); no installable runtime or live game-server endpoint was verified.'
         : 'No health endpoint is configured.',
@@ -282,6 +503,7 @@ async function probeProviderStatus(provider, options = {}) {
         serverData: false,
         pingMs,
         reason: `Health endpoint returned HTTP ${response.status}.`,
+        ...(await presenceFields()),
         checkedAt,
       }
     }
@@ -293,6 +515,7 @@ async function probeProviderStatus(provider, options = {}) {
         serverData: false,
         pingMs,
         reason: 'Health endpoint did not return an HTTP status.',
+        ...(await presenceFields()),
         checkedAt,
       }
     }
@@ -307,6 +530,7 @@ async function probeProviderStatus(provider, options = {}) {
         serverData: false,
         pingMs,
         reason: offlineReason,
+        ...(await presenceFields()),
         checkedAt,
       }
     }
@@ -316,10 +540,10 @@ async function probeProviderStatus(provider, options = {}) {
     let populationSource = players !== undefined ? 'provider' : undefined
     let populationLabel
     if (players === undefined) {
-      communityPlayers = await readDiscordPresence(provider?.population, options)
+      communityPlayers = await readDiscordPresence(population, options)
       if (communityPlayers !== undefined) {
         populationSource = 'discord'
-        populationLabel = provider?.population?.label || 'Discord'
+        populationLabel = population?.label || 'Discord'
       }
     }
     // A homepage or health page can answer 200 without describing a game
@@ -328,11 +552,15 @@ async function probeProviderStatus(provider, options = {}) {
     const serverData =
       (typeof players === 'number' && players > 0) ||
       (typeof reportedServers === 'number' && reportedServers > 0)
+    const populationMissing = populationExpected && players === undefined &&
+      communityPlayers === undefined && discordInviteMissing(population?.invite)
     return {
       providerId,
       online: true,
       players,
       communityPlayers,
+      ...(populationExpected ? { populationExpected: true } : {}),
+      ...(populationMissing ? { populationMissing: true } : {}),
       populationSource,
       populationLabel,
       servers: Math.max(1, reportedServers ?? 0),
@@ -352,6 +580,7 @@ async function probeProviderStatus(provider, options = {}) {
       reason: timedOut
         ? `Health check timed out after ${timeoutMs} ms.`
         : `Health check failed: ${error instanceof Error && error.message ? error.message : 'network error'}.`,
+      ...(await presenceFields()),
       checkedAt,
     }
   } finally {

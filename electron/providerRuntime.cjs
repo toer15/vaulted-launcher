@@ -7,12 +7,7 @@ const os = require('node:os')
 const { execFile, spawn } = require('node:child_process')
 const { downloadInstaller, probeReleaseInfo, validateInstaller } = require('./installerDownload.cjs')
 const { assertInstallerSafe } = require('./installerSafety.cjs')
-const {
-  WINDOW_HIDER_PS,
-  cleanProcessNames,
-  startHiddenWindowWatcher,
-  startWindowsScriptHostGuard,
-} = require('./hiddenWindows.cjs')
+const { startWindowsScriptHostGuard } = require('./hiddenWindows.cjs')
 
 /**
  * Download and verify a provider's documented desktop runtime.
@@ -509,9 +504,8 @@ function psLiteral(value) {
 
 /**
  * Installers that need administrator rights run through one elevated
- * PowerShell. The same elevated process hides the launcher windows the vendor
- * setup auto-starts, because a non-elevated process cannot hide a window owned
- * by an elevated one.
+ * PowerShell. A launcher the vendor setup auto-starts is left as the vendor
+ * made it; VAULTED never hides launcher windows.
  */
 function installExeElevated(file, args = [], options = {}) {
   return new Promise((resolve, reject) => {
@@ -519,23 +513,14 @@ function installExeElevated(file, args = [], options = {}) {
       reject(new Error('The provider launcher EXE can only be installed on Windows.'))
       return
     }
-    const hideNames = cleanProcessNames(options.hideNames || [])
     const script = [
-      WINDOW_HIDER_PS,
       "$ErrorActionPreference = 'SilentlyContinue'",
       `$installer = ${psLiteral(file)}`,
       `$installerArgs = @(${args.map(psLiteral).join(', ')})`,
-      `$hideTargets = @(${hideNames.map(psLiteral).join(', ')})`,
-      'function Hide-TargetWindows { foreach ($target in $hideTargets) { Get-Process -Name $target -ErrorAction SilentlyContinue | ForEach-Object { [VaultedWindowHider]::Hide($_.Id) } } }',
       'if ($installerArgs.Count -gt 0) { $p = Start-Process -FilePath $installer -ArgumentList $installerArgs -WindowStyle Hidden -PassThru } else { $p = Start-Process -FilePath $installer -WindowStyle Hidden -PassThru }',
       'if ($null -eq $p) { exit 1 }',
-      'Hide-TargetWindows',
       '$deadline = (Get-Date).AddMinutes(10)',
-      'while (-not $p.HasExited -and (Get-Date) -lt $deadline) { Hide-TargetWindows; Start-Sleep -Milliseconds 300 }',
-      '# A setup can start the vendor launcher as it exits. Keep hiding it for a',
-      '# short grace period so nothing pops up over VAULTED.',
-      '$grace = (Get-Date).AddSeconds(20)',
-      'while ((Get-Date) -lt $grace) { Hide-TargetWindows; Start-Sleep -Milliseconds 300 }',
+      'while (-not $p.HasExited -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 300 }',
       'if ($p.HasExited) { exit $p.ExitCode } else { exit 0 }',
     ].join('\r\n')
 
@@ -692,10 +677,7 @@ function installExe(file, options = {}) {
         }
         settled = true
         clearTimeout(timer)
-        installExeElevated(file, args, {
-          isInstalled: options.isInstalled,
-          hideNames: options.hideNames,
-        }).then(resolve, reject)
+        installExeElevated(file, args, { isInstalled: options.isInstalled }).then(resolve, reject)
         return
       }
       finish(reject, error)
@@ -723,10 +705,7 @@ function installExe(file, options = {}) {
           )
           return
         }
-        installExeElevated(file, args, {
-          isInstalled: options.isInstalled,
-          hideNames: options.hideNames,
-        }).then(resolve, reject)
+        installExeElevated(file, args, { isInstalled: options.isInstalled }).then(resolve, reject)
         return
       }
       finish(
@@ -927,17 +906,12 @@ async function ensureProviderRuntime(providerId, metadata, options = {}) {
         if (result?.extracted) executable = result.extracted
       } else {
         const silentArgs = Array.isArray(metadata.silentArgs) ? metadata.silentArgs : []
-        // Squirrel-based setups start the vendor launcher as they finish.
-        // Hide those windows from the moment the installer runs so no
-        // third-party UI can appear over VAULTED.
-        const hideNames = cleanProcessNames([
-          metadata.processName,
-          ...(metadata.executableNames || []),
-        ])
-        startHiddenWindowWatcher(hideNames, { seconds: 240 })
+        // A Squirrel-based setup can start the vendor launcher as it finishes.
+        // That window is the launcher the player is about to use, so leave it
+        // visible instead of starting a background hider that would fight the
+        // Play/open handoff later.
         await installExe(installer, {
           silentArgs,
-          hideNames,
           isInstalled: () => installedExecutable(metadata, options.env),
         })
         executable = await waitForExecutable(metadata, options.env, {

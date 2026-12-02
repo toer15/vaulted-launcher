@@ -20,9 +20,10 @@ import {
 } from 'lucide-react'
 import heroArt from '../assets/hub/hero-rift.jpg'
 import { LauncherCard } from './LauncherCard'
+import { LivePlayerCount } from './LivePlayerCount'
 import { cx } from '../lib/cx'
 import { formatSpeed } from '../lib/downloadSize'
-import type { HubLauncher } from '../lib/launcherHub'
+import { launcherHasPeopleOnline, livePlayerTotal, type HubLauncher } from '../lib/launcherHub'
 import { filterHubLaunchers, HUB_FILTERS, type HubFilter } from '../lib/hubFilters'
 import type { HubView } from '../lib/hubView'
 
@@ -41,6 +42,10 @@ interface HubHomeProps {
   runningProviderIds: Set<string>
   closingLauncherKey: string | null
   deletingLauncherKey: string | null
+  /** False until the first provider live-status sample has arrived. */
+  liveStatusChecked?: boolean
+  /** True when the last live-status poll failed; polling keeps retrying. */
+  liveStatusError?: boolean
 }
 
 function playerLabel(value: number): string {
@@ -61,6 +66,8 @@ export function HubHome({
   runningProviderIds,
   closingLauncherKey,
   deletingLauncherKey,
+  liveStatusChecked = true,
+  liveStatusError = false,
 }: HubHomeProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<HubFilter>('all')
@@ -82,14 +89,12 @@ export function HubHome({
       )
     })
   }, [filtered, sort])
-  const homeCards = sorted.slice(0, 6)
+  // The All Launchers filter must show the complete catalogue, not a preview.
+  const homeCards = sorted
   const installed = launchers.filter((launcher) => launcher.installed)
   const current = launchers.filter((launcher) => launcher.progress)
-  const livePlayers = launchers.reduce(
-    (total, launcher) => total + (launcher.live?.players ?? launcher.live?.communityPlayers ?? 0),
-    0,
-  )
-  const onlineLaunchers = launchers.filter((launcher) => launcher.status === 'ONLINE').length
+  const livePlayers = livePlayerTotal(launchers)
+  const onlineLaunchers = launchers.filter(launcherHasPeopleOnline).length
   const communityRoutes = launchers.filter((launcher) => Boolean(launcher.discordUrl)).length
   const busy = (launcher: HubLauncher) =>
     busyProviderIds.has(launcher.primaryProviderId) ||
@@ -227,6 +232,8 @@ export function HubHome({
                   launcher={launcher}
                   busy={busy(launcher)}
                   running={running(launcher)}
+                  liveStatusChecked={liveStatusChecked}
+                  liveStatusError={liveStatusError}
                   closing={closingLauncherKey === launcher.key}
                   deleting={deletingLauncherKey === launcher.key}
                   onInstall={onInstall}
@@ -331,6 +338,7 @@ export function HubHome({
                     {isRunning ? 'Running' : 'Installed'}
                   </span>
                 </div>
+                <LivePlayerCount launcher={launcher} className="relative mt-2.5" />
                 <div className="relative mt-3 flex gap-1.5">
                   <button
                     type="button"
@@ -421,13 +429,27 @@ export function HubHome({
             </span>
           </div>
           <p className="mt-4 font-display text-[24px] font-bold leading-none text-white">
-            {livePlayers > 0 ? playerLabel(livePlayers) : onlineLaunchers}
+            {!liveStatusError && livePlayers > 0
+              ? playerLabel(livePlayers)
+              : liveStatusChecked && !liveStatusError
+                ? onlineLaunchers
+                : '—'}
             <span className="ml-1 text-[12px] font-medium text-fog/60">
-              {livePlayers > 0 ? 'players' : 'launchers online'}
+              {!liveStatusError && livePlayers > 0
+                ? 'players'
+                : liveStatusError
+                  ? 'live status unavailable'
+                  : liveStatusChecked
+                    ? 'launchers online'
+                    : 'checking live'}
             </span>
           </p>
           <p className="mt-1.5 text-[9.5px] text-fog/55">
-            {onlineLaunchers} launcher routes checked live
+            {liveStatusError
+              ? 'Retrying live checks every 10 seconds'
+              : liveStatusChecked
+                ? `${onlineLaunchers} launcher routes checked live`
+                : 'Waiting for the first live player sample'}
           </p>
           <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[0.07]">
             <div className="h-full w-[72%] rounded-full bg-gradient-to-r from-[#5865F2] to-cyan-300" />

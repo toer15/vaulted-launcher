@@ -1,4 +1,9 @@
-import { launcherFilterMatch, type HubLauncher } from './launcherHub'
+import {
+  launcherFilterMatch,
+  launcherHasPeopleOnline,
+  launcherOnlinePopulation,
+  type HubLauncher,
+} from './launcherHub'
 
 export type HubFilter =
   | 'all'
@@ -40,4 +45,16 @@ export function filterHubLaunchers(
       .toLowerCase()
       .includes(needle)
   })
+}
+
+/** The All Online Launchers tab: populated launchers only, busiest first. */
+export function filterOnlineHubLaunchers(
+  launchers: HubLauncher[],
+  query: string,
+): HubLauncher[] {
+  return filterHubLaunchers(launchers.filter(launcherHasPeopleOnline), 'all', query).sort(
+    (left, right) =>
+      launcherOnlinePopulation(right) - launcherOnlinePopulation(left) ||
+      left.name.localeCompare(right.name),
+  )
 }

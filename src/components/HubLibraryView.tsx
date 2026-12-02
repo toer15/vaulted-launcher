@@ -14,6 +14,8 @@ interface HubLibraryViewProps {
   runningProviderIds: Set<string>
   closingLauncherKey: string | null
   deletingLauncherKey: string | null
+  liveStatusChecked?: boolean
+  liveStatusError?: boolean
 }
 
 export function HubLibraryView({
@@ -27,6 +29,8 @@ export function HubLibraryView({
   runningProviderIds,
   closingLauncherKey,
   deletingLauncherKey,
+  liveStatusChecked = true,
+  liveStatusError = false,
 }: HubLibraryViewProps) {
   const installed = launchers.filter((launcher) => launcher.installed)
 
@@ -80,6 +84,8 @@ export function HubLibraryView({
                 key={launcher.key}
                 launcher={launcher}
                 running={launcher.providerIds.some((providerId) => runningProviderIds.has(providerId))}
+                liveStatusChecked={liveStatusChecked}
+                liveStatusError={liveStatusError}
                 closing={closingLauncherKey === launcher.key}
                 deleting={deletingLauncherKey === launcher.key}
                 onInstall={onInstall}

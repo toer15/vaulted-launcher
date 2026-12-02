@@ -130,7 +130,7 @@ export function onlineIsLive(mode: SeasonPlayMode | null | undefined): boolean {
 export function onlineIsPlayable(mode: SeasonPlayMode | null | undefined): boolean {
   if (!mode || mode.archived) return false
   // A verified community hosts the season on its own servers; its launcher is
-  // brought in by the two-step import before Start launches it hidden.
+  // brought in by the two-step import before Start opens it and keeps it open.
   return (
     onlineIsLive(mode) ||
     mode.externalAvailable === true ||

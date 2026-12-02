@@ -4,11 +4,10 @@ const { execFile } = require('node:child_process')
 
 /**
  * Companion launchers expose no CLI or URL to start the game, so VAULTED
- * triggers their own Play button. Everything here is invisible: the launcher
- * window is moved outside every monitor and hidden with ShowWindow(SW_HIDE),
- * then mouse messages are posted directly to its Flutter view. The player never
- * sees a third-party window, the cursor never moves, and the launcher is never
- * brought to the foreground.
+ * triggers their own Play button. The player-facing rule is that a launcher
+ * opens and stays open: Play is posted as a mouse message to its Flutter view
+ * without moving the cursor, and the window is never hidden behind the game.
+ * Every launch route reveals the real window as soon as Windows creates it.
  */
 
 function delay(ms) {
@@ -47,12 +46,8 @@ public class VaultedHiddenWindow {
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
-  [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int index);
-  [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr h, int index, int value);
-  [DllImport("user32.dll", EntryPoint="SetWindowLongPtrW")] public static extern IntPtr SetWindowLongPtr(IntPtr h, int index, IntPtr value);
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);
-  [DllImport("user32.dll")] public static extern bool RedrawWindow(IntPtr h, IntPtr r, IntPtr hrgn, uint flags);
 }
 "@
 function Find-VaultedTopWindow([int]$targetPid) {
@@ -79,11 +74,6 @@ function Find-VaultedTopWindow([int]$targetPid) {
   [void][VaultedHiddenWindow]::EnumWindows($cb, [IntPtr]::Zero)
   return $script:foundTop
 }
-function Hide-VaultedTopWindow([IntPtr]$top) {
-  # Outside every monitor first, then remove it from the desktop/taskbar.
-  [void][VaultedHiddenWindow]::SetWindowPos($top, [IntPtr]::Zero, -20000, -20000, 0, 0, 0x0001 -bor 0x0004)
-  [void][VaultedHiddenWindow]::ShowWindow($top, 0)
-}
 function Find-VaultedView([IntPtr]$top) {
   $script:foundView = [IntPtr]::Zero
   $cb = [VaultedHiddenWindow+EnumProc]{
@@ -105,45 +95,6 @@ function Send-VaultedClick([IntPtr]$view, [int]$x, [int]$y) {
 }
 `
 
-function hideScript(pid) {
-  return `
-${WINDOW_TYPES}
-$p = Get-Process -Id ${Math.max(1, Math.floor(Number(pid) || 0))} -ErrorAction SilentlyContinue
-if (-not $p) { 'NO_PROCESS'; exit 1 }
-$top = Find-VaultedTopWindow ${Math.max(1, Math.floor(Number(pid) || 0))}
-if ($top -eq [IntPtr]::Zero) { 'NO_WINDOW'; exit 2 }
-Hide-VaultedTopWindow $top
-'HIDDEN'
-`
-}
-
-function warmScript(pid, width, height, settleMs) {
-  const safePid = Math.max(1, Math.floor(Number(pid) || 0))
-  const safeWidth = Math.max(380, Math.min(1600, Math.floor(Number(width) || 1200)))
-  const safeHeight = Math.max(420, Math.min(1200, Math.floor(Number(height) || 800)))
-  const settle = Math.max(600, Math.min(4000, Math.floor(Number(settleMs) || 1800)))
-  return `
-${WINDOW_TYPES}
-$p = Get-Process -Id ${safePid} -ErrorAction SilentlyContinue
-if (-not $p) { 'NO_PROCESS'; exit 1 }
-$top = Find-VaultedTopWindow ${safePid}
-if ($top -eq [IntPtr]::Zero) { 'NO_WINDOW'; exit 2 }
-# A window hidden before its WebView painted stays black when first revealed.
-# SW_RESTORE (not SW_SHOW) also brings back an adopted launcher the player left
-# minimized in the taskbar. Show it off every monitor, give the renderer time
-# to build its compositor, then force a real resize and repaint.
-[void][VaultedHiddenWindow]::ShowWindow($top, 9)
-[void][VaultedHiddenWindow]::SetWindowPos($top, [IntPtr]::Zero, -20000, -20000, ${safeWidth}, ${safeHeight}, 0x0010 -bor 0x0040)
-Start-Sleep -Milliseconds ${settle}
-[void][VaultedHiddenWindow]::SetWindowPos($top, [IntPtr]::Zero, -20000, -20000, ${safeWidth + 1}, ${safeHeight + 1}, 0x0010 -bor 0x0040)
-Start-Sleep -Milliseconds 250
-[void][VaultedHiddenWindow]::SetWindowPos($top, [IntPtr]::Zero, -20000, -20000, ${safeWidth}, ${safeHeight}, 0x0010 -bor 0x0040)
-[void][VaultedHiddenWindow]::RedrawWindow($top, [IntPtr]::Zero, [IntPtr]::Zero, 0x0001 -bor 0x0004 -bor 0x0080 -bor 0x0100 -bor 0x0400)
-Start-Sleep -Milliseconds 250
-'WARMED'
-`
-}
-
 function showScript(pid) {
   return `
 ${WINDOW_TYPES}
@@ -159,7 +110,7 @@ if ($top -eq [IntPtr]::Zero) { 'NO_WINDOW'; exit 2 }
 [void][VaultedHiddenWindow]::SetForegroundWindow($top)
 # An adopted launcher can stay minimized or refuse to restore; report that so
 # the caller retries instead of claiming a sign-in window nobody can see.
-Start-Sleep -Milliseconds 200
+Start-Sleep -Milliseconds 80
 if ([VaultedHiddenWindow]::IsIconic($top) -or -not [VaultedHiddenWindow]::IsWindowVisible($top)) { 'NOT_VISIBLE'; exit 3 }
 'SHOWN'
 `
@@ -177,8 +128,8 @@ $p = Get-Process -Id ${safePid} -ErrorAction SilentlyContinue
 if (-not $p) { 'NO_PROCESS'; exit 1 }
 $top = Find-VaultedTopWindow ${safePid}
 if ($top -eq [IntPtr]::Zero) { 'NO_WINDOW'; exit 2 }
-# Hide before every interaction so the launcher can never flash on screen.
-Hide-VaultedTopWindow $top
+# The launcher stays open for the player. Click the Flutter view in place;
+# hiding it here is what made Play appear to close the launcher.
 $view = Find-VaultedView $top
 if ($view -eq [IntPtr]::Zero) { 'NO_VIEW'; exit 3 }
 $rect = New-Object VaultedHiddenWindow+RECT
@@ -191,27 +142,6 @@ $y = ${vertical}
 Send-VaultedClick $view $x $y
 'CLICKED'
 `
-}
-
-/**
- * Let a launcher that was started hidden initialize its WebView while it is
- * still off every monitor. Without this the first reveal is an all-black
- * window with only the native title bar.
- */
-async function warmCompanionLauncherWindow(pid, options = {}) {
-  if (process.platform !== 'win32') return false
-  const attempts = Number.isFinite(options.attempts) ? options.attempts : 10
-  const waitMs = Number.isFinite(options.waitMs) ? options.waitMs : 350
-  const width = Number(options.width) || 1200
-  const height = Number(options.height) || 800
-  const settleMs = Number(options.settleMs) || 1800
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const { output } = await runPowerShell(warmScript(pid, width, height, settleMs), 12_000)
-    if (output === 'WARMED') return true
-    if (output === 'NO_PROCESS') return false
-    await delay(waitMs)
-  }
-  return false
 }
 
 /**
@@ -274,47 +204,6 @@ if ($r.L -le -10000 -or $r.T -le -10000) { 'OFFSCREEN'; exit 0 }
   return String(output || '').trim() === 'VISIBLE'
 }
 
-async function hideCompanionLauncher(pid) {
-  if (process.platform !== 'win32') return false
-  const { output } = await runPowerShell(hideScript(pid), 10_000)
-  return output === 'HIDDEN'
-}
-
-/**
- * Make a launcher window rendered but keep it off every monitor. WebView2 builds
- * no accessibility tree for a hidden window, but Eon's only launch API is its
- * Play button in that tree. Showing it off-screen lets UI Automation find and
- * invoke the button without the player seeing a flash of the launcher. The
- * window is also marked tool-window so it cannot appear in the taskbar or
- * Alt-Tab while it is parked outside the desktop.
- */
-async function showCompanionLauncherOffscreen(pid, options = {}) {
-  if (process.platform !== 'win32') return false
-  const safePid = Math.max(1, Math.floor(Number(pid) || 0))
-  const attempts = Number.isFinite(options.attempts) ? options.attempts : 8
-  const waitMs = Number.isFinite(options.waitMs) ? options.waitMs : 350
-  const script = `
-${WINDOW_TYPES}
-$p = Get-Process -Id ${safePid} -ErrorAction SilentlyContinue
-if (-not $p) { 'NO_PROCESS'; exit 1 }
-$top = Find-VaultedTopWindow ${safePid}
-if ($top -eq [IntPtr]::Zero) { 'NO_WINDOW'; exit 2 }
-$ex = [VaultedHiddenWindow]::GetWindowLong($top, -20)
-$ex = ($ex -bor 0x00000080) -band (-bnot 0x00040000)
-[void][VaultedHiddenWindow]::SetWindowLong($top, -20, $ex)
-[void][VaultedHiddenWindow]::ShowWindow($top, 4)
-[void][VaultedHiddenWindow]::SetWindowPos($top, [IntPtr]::Zero, -20000, -20000, 1200, 800, 0x0010 -bor 0x0040 -bor 0x0020)
-'SHOWN_OFFSCREEN'
-`
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    const { output } = await runPowerShell(script, 10_000)
-    if (output === 'SHOWN_OFFSCREEN') return true
-    if (output === 'NO_PROCESS') return false
-    await delay(waitMs)
-  }
-  return false
-}
-
 /**
  * Bring a launcher window back on screen. A community launcher needs its own
  * sign-in/Play UI the first time, and an earlier hidden session can leave the
@@ -333,7 +222,7 @@ async function showCompanionLauncher(pid, options = {}) {
   return false
 }
 
-/** Click the hidden launcher's bottom full-width Play/Close button. */
+/** Click the player's launcher bottom full-width Play/Close button in place. */
 async function clickCompanionPlayButton(pid, options = {}) {
   if (process.platform !== 'win32') return { clicked: false, error: 'unsupported platform' }
   const attempts = Number.isFinite(options.attempts) ? options.attempts : 8
@@ -349,13 +238,23 @@ async function clickCompanionPlayButton(pid, options = {}) {
   return { clicked: false, error: last }
 }
 
+/**
+ * A launcher can restore or recreate its Flutter window when its own Play
+ * button starts the game. Never force it to the foreground in that case, but
+ * do put a genuinely hidden or minimised window back on screen so the launch
+ * the player just requested stays open.
+ */
+async function ensureCompanionLauncherVisible(pid, options = {}) {
+  if (process.platform !== 'win32') return false
+  if (await isCompanionLauncherVisible(pid)) return true
+  return showCompanionLauncher(pid, options)
+}
+
 module.exports = {
   clickCompanionPlayButton,
-  hideCompanionLauncher,
+  ensureCompanionLauncherVisible,
   isCompanionLauncherVisible,
   showCompanionLauncher,
-  showCompanionLauncherOffscreen,
-  warmCompanionLauncherWindow,
   findCompanionWindowPid,
   delay,
   runPowerShell,

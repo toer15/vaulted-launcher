@@ -50,6 +50,7 @@ contextBridge.exposeInMainWorld('arc', {
   pickExecutable: () => ipcRenderer.invoke('arc:pick-executable'),
   pickBuildsRoot: () => ipcRenderer.invoke('arc:pick-builds-root'),
   linkBuildFolder: () => ipcRenderer.invoke('arc:link-build-folder'),
+  resolveBuildFolder: (folder) => ipcRenderer.invoke('arc:resolve-build-folder', folder),
   buildSize: (folder) => ipcRenderer.invoke('arc:build-size', folder),
   openBuildFolder: (folder) => ipcRenderer.invoke('arc:open-build-folder', folder),
   getBuildsRoot: () => ipcRenderer.invoke('arc:builds-root'),

@@ -21,9 +21,34 @@ const http = require('node:http')
 const os = require('node:os')
 const path = require('node:path')
 const { spawnSync } = require('node:child_process')
+const { buildSync, transformSync } = require('esbuild')
 
 const root = path.join(__dirname, '..')
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8')
+const loadTsModule = (file) => {
+  const source = read(file)
+  const { code } = transformSync(source, { loader: 'ts', format: 'cjs', target: 'es2020' })
+  const module = { exports: {} }
+  new Function('module', 'exports', 'require', code)(module, module.exports, require)
+  return module.exports
+}
+const loadBundledTsModule = (file) => {
+  const result = buildSync({
+    entryPoints: [path.join(root, file)],
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    write: false,
+    logLevel: 'silent',
+  })
+  const module = { exports: {} }
+  new Function('module', 'exports', 'require', result.outputFiles[0].text)(
+    module,
+    module.exports,
+    require,
+  )
+  return module.exports
+}
 const builds = require('../src/assets/builds.json')
 const {
   EXIT_GRACE_MS,
@@ -49,6 +74,7 @@ const {
 } = require('../electron/companionPlay.cjs')
 const { scanLauncherBuilds } = require('../electron/launcherLibraries.cjs')
 const { communityBuildJunction } = require('../electron/communityJunction.cjs')
+const { resolveBuildFolder } = require('../electron/buildExecutable.cjs')
 
 const MAIN = read('electron/main.cjs')
 const APP = read('src/App.tsx')
@@ -519,16 +545,16 @@ function testWorkingSeasons() {
   assert.equal(providerProfile('stellar').auth, 'deeplink')
   assert.equal(providerProfile('ezfn').auth, 'embedded_web')
 
-  // Two more live communities host the same 12.41 build. They are alternates
-  // to EZFN, not replacements: each pins the guild behind its invite and
-  // launches directly into that project's server with no installer.
+  // Two more live communities host compatible Ch2 S2 builds. They are
+  // alternates to EZFN, not replacements: each pins the guild behind its
+  // invite and launches directly into that project's server with no installer.
   for (const [id, guildId, invite] of [
     ['chapter-og', '1236746454232600776', 'https://discord.gg/project-chapter-og-1236746454232600776'],
     ['evo', '1226780728277205073', 'https://discord.gg/Evolvegg'],
   ]) {
     const provider = providerCatalog().find((entry) => entry.id === id)
     assert.ok(provider, `${id} is missing from the provider catalog`)
-    assert.equal(provider.communityVerified, true, `${id} hosts the 12.41 build`)
+    assert.equal(provider.communityVerified, true, `${id} hosts a compatible Ch2 S2 build`)
     assert.equal(provider.directLaunch, true, `${id} launches directly`)
     assert.equal(provider.runtime, undefined, `${id} ships no installer VAULTED runs`)
     assert.equal(provider.discordGate?.guildId, guildId, `${id} guild must stay pinned`)
@@ -910,8 +936,8 @@ function testResearchedLaunchersStayUnwired() {
 }
 
 function testLawinServerBan() {
-  // Reboot always starts an embedded LawinServer on loopback, even when its
-  // server browser points a match at someone else's game server. No season may
+  // Reboot runs its own launcher and default local backend outside VAULTED,
+  // even though its server browser can join remote game servers. No season may
   // offer it as an online route, and no launch entry point may start it.
   assert.equal(BANNED_PROVIDER_IDS.has('reboot-official'), true)
   assert.equal(BANNED_PROVIDER_IDS.has('reboot'), true)
@@ -925,6 +951,12 @@ function testLawinServerBan() {
   assert.equal(echoCatalog?.banned, true)
   assert.deepEqual(echoCatalog?.seasons, [])
   assert.match(echoCatalog?.bannedReason || '', /WinRAR SFX|malicious|SYSTEM scheduled task/i)
+  assert.match(echoCatalog?.bannedReason || '', /Malwarebytes/i, 'the Malwarebytes report must stay documented')
+  assert.match(
+    echoCatalog?.bannedReason || '',
+    /prl-us\.kryptex\.network/i,
+    'the observed Kryptex mining pool must stay documented',
+  )
   assert.deepEqual(
     [...new Set(routeIds(season('ch1-s3')))],
     ['omen-official'],
@@ -992,7 +1024,11 @@ function testLawinServerBan() {
   const reboot = catalog.find((entry) => entry.id === 'reboot-official')
   assert.equal(reboot?.banned, true, 'Reboot must be marked banned in the catalog')
   assert.deepEqual(reboot?.seasons, [], 'Reboot must not advertise any season')
-  assert.match(reboot?.bannedReason || '', /private local backend/i)
+  assert.match(
+    reboot?.bannedReason || '',
+    /does not launch|outside VAULTED|server browser/i,
+    'the Reboot ban must describe its real backend without claiming local-only matchmaking',
+  )
   for (const entry of catalog) {
     assert.equal(
       /(?:^|[/:@])(?:127\.0\.0\.1|localhost|\[::1\])(?:[/:]|$)/i.test(entry.backendUrl || ''),
@@ -1119,33 +1155,45 @@ function testOnlineRoutes() {
   assert.match(auth, /config\.id === 'ezfn'/, 'EZFN lost its exchange-code handshake')
   assert.match(auth, /config\.id === 'stellar'/, 'Stellar lost its exchange-code handshake')
 
-  // Every companion launcher is a background helper: it must never be shown,
-  // focused or clicked with the real cursor. VAULTED hides it off-screen and
-  // posts mouse messages straight to its Flutter view.
+  // Every companion launcher opens visibly and stays open after Play. The
+  // Play click itself still posts mouse messages straight to its Flutter view,
+  // so no synthetic cursor or foreground input is used.
   const openAt = MAIN.indexOf('async function openProviderLauncherEntry(')
   const launchAt = MAIN.indexOf('async function launchOnlineProvider(', openAt)
   assert.ok(openAt > 0 && launchAt > openAt, 'the external launcher handoff is missing')
   const externalHandoff = MAIN.slice(openAt, launchAt)
   assert.match(
     externalHandoff,
-    /registerProviderLauncher\(id, launch\.child, \{[\s\S]{0,300}?\}\)[\s\S]{0,300}?startCompanionWindowHider\(id, launch\.child\.pid\)[\s\S]{0,300}?startCompanionSessionMonitor\(id, current\)/,
-    'an external launcher must be hidden and closed after the game exits',
+    /registerProviderLauncher\(id, launch\.child, \{[\s\S]{0,300}?\}\)[\s\S]{0,900}?showCompanionLauncherProcess\(\s*launch\.child\.pid[\s\S]{0,900}?startCompanionSessionMonitor\(id, current\)/,
+    'an external launcher must be shown and tracked for the game session',
   )
-  assert.match(MAIN, /function startCompanionWindowHider\(providerId, pid\)/)
-  assert.match(MAIN, /state\.timer = setInterval\(hide, 500\)/)
-  assert.match(MAIN, /stopCompanionWindowHider\(id\)/, 'Stop must stop the window hider')
+  assert.doesNotMatch(
+    MAIN,
+    /startCompanionWindowHider|stopCompanionWindowHider|companionWindowHiders/,
+    'there must be no hidden-launcher machinery left',
+  )
   const companionAt = MAIN.indexOf('async function startCompanionLauncher(')
   assert.ok(companionAt > 0, 'the managed companion launcher start is missing')
   assert.match(
+    MAIN.slice(companionAt, companionAt + 2600),
+    /showCompanionLauncherProcess\(child\.pid/,
+    'a managed companion launcher must open visibly',
+  )
+  assert.match(
+    MAIN.slice(companionAt, companionAt + 2600),
+    /visible: shown\.visible/,
+    'a managed companion launcher must report whether its window is visible',
+  )
+  assert.doesNotMatch(
     MAIN.slice(companionAt, companionAt + 2200),
     /startHiddenWindowWatcher/,
-    'a managed companion launcher must stay hidden',
+    'a managed companion launcher must never be hidden again',
   )
 
   // A launcher that dies on startup (half-uninstalled) must never be reported
   // as a running season: Start has to notice the early exit and repair the
   // install once through the provider's own setup.
-  assert.match(MAIN, /const EXTERNAL_LAUNCH_STABILITY_MS = 1_000/)
+  assert.match(MAIN, /const EXTERNAL_LAUNCH_STABILITY_MS = 400/)
   assert.match(
     MAIN,
     /function spawnExternalLauncher\(executable, args, options = \{\}\)/,
@@ -1162,7 +1210,7 @@ function testOnlineRoutes() {
   )
   assert.match(
     handoff,
-    /startHiddenProviderLauncher\(\s*launcherCandidates,\s*args,\s*repairRuntime,\s*launcherNames,\s*preferredPid,?\s*\)/,
+    /startProviderLauncherVisibly\(\s*launcherCandidates,\s*args,\s*repairRuntime,\s*launcherNames,\s*preferredPid,?\s*\)/,
     'the runtime handoff must pass the already-running Eon PID so Play adopts it',
   )
   assert.match(
@@ -1178,25 +1226,32 @@ function testOnlineRoutes() {
   assert.match(
     spawnHelper,
     /windowsHide: true/,
-    'an external launcher must start hidden',
+    'an external launcher must launch without a flashing console window',
   )
-  assert.match(spawnHelper, /void hideCompanionLauncher\(earlyPid\)/, 'the launcher window must be hidden on spawn')
   assert.match(
     spawnHelper,
-    /setInterval\(\(\) => void hideCompanionLauncher\(earlyPid\), 200\)/,
-    'the launcher must stay hidden during its startup wait',
+    /void showCompanionLauncherProcess\(earlyPid/,
+    'the launcher window must be shown on spawn',
+  )
+  assert.doesNotMatch(
+    spawnHelper,
+    /hideCompanionLauncher\(earlyPid\)/,
+    'the launcher must never be hidden during its startup wait',
   )
   const automation = read('electron/companionAutomation.cjs')
-  assert.match(automation, /ShowWindow\(\$top, 0\)/, 'the launcher window must be hidden with SW_HIDE')
-  assert.match(automation, /-20000, -20000/, 'the launcher window must be moved off every monitor')
   assert.match(
     automation,
-    /GetWindowLong\(\$top, -20\)[\s\S]{0,300}?0x00000080/,
-    'an off-screen launcher must be marked as a tool window so it has no taskbar entry',
+    /ShowWindow\(\$top, 9\)[\s\S]{0,300}?SetForegroundWindow\(\$top\)/,
+    'showing a launcher must restore it on screen and focus it',
+  )
+  assert.doesNotMatch(
+    automation,
+    /ShowWindow\(\$top, 0\)|Hide-VaultedTopWindow|GetWindowLong/,
+    'there must be no code path that hides a launcher window',
   )
   assert.match(automation, /GetClassName/, 'the automation must target the Flutter view')
   assert.match(automation, /FLUTTERVIEW/, 'mouse messages must go to FLUTTERVIEW')
-  assert.match(automation, /PostMessage\(\$view, 0x0201/, 'Play must be a hidden message click')
+  assert.match(automation, /PostMessage\(\$view, 0x0201/, 'Play must be a direct message click')
   for (const banned of ['SetCursorPos', 'mouse_event', 'SetWindowPos($h, [IntPtr]::new(-1)']) {
     assert.equal(
       automation.includes(banned),
@@ -1208,12 +1263,17 @@ function testOnlineRoutes() {
   // launch (showScript) may foreground the launcher for its one-time sign-in.
   const clickBody = automation.slice(
     automation.indexOf('function clickScript('),
-    automation.indexOf('async function hideCompanionLauncher('),
+    automation.indexOf('/**\n * A launcher can restore', automation.indexOf('function clickScript(')),
   )
   assert.equal(
     clickBody.includes('SetForegroundWindow'),
     false,
-    'the hidden Play click must not steal foreground',
+    'the Play click must not steal foreground with synthetic input',
+  )
+  assert.doesNotMatch(
+    clickBody,
+    /Hide-VaultedTopWindow|hideCompanionLauncher|ShowWindow/,
+    'the Play click must not hide the launcher the player opened',
   )
   assert.match(read('electron/providerRuntime.cjs'), /\n  installedExecutables,\n/)
   assert.match(handoff, /alreadyRunning: true/)
@@ -1954,7 +2014,13 @@ function testDiscordSeasonDownloadsItsExactArchive() {
   )
   assert.match(
     app,
-    /setInstalled\(\(prev\) => \(\{ \.\.\.prev, \[build\.id\]: Boolean\(result\.executable\) \}\)\)/,
+    /const saved = await rememberInstalledBuild\([\s\S]{0,300}if \(!saved\) return[\s\S]{0,260}setInstalled\(\(prev\) => \(\{ \.\.\.prev, \[build\.id\]: true \}\)\)/,
+    'a downloaded build must only become installed after profiles.json is written',
+  )
+  assert.match(
+    app,
+    /setInstalled\(\(prev\) => \(\{ \.\.\.prev, \[build\.id\]: false \}\)\)/,
+    'a download without a client must not leave the card installed',
   )
   // After the unpack, main starts the community launcher whose folder it is.
   assert.match(read('electron/main.cjs'), /startCompanionDownload\(\s*providerId,/)
@@ -2135,7 +2201,7 @@ function testDirectSeasonStart() {
   assert.match(MAIN, /companionBuildIds\.set\(id, requestedBuildId\)/)
   assert.match(
     MAIN,
-    /if \(signInOnly && waiting\) \{[\s\S]{0,600}?revealCompanionSignInWindow\(imported\.pid/,
+    /if \(signInOnly && waiting\) \{[\s\S]{0,600}?showCompanionLauncherProcess\(imported\.pid/,
     'a directLaunch sign-in must show the launcher, not start the game',
   )
   // An installed external season must be startable even when its project is
@@ -2381,7 +2447,7 @@ function testInstallSeasonRequiresExplicitClick() {
   )
   assert.match(
     app,
-    /handleInstallSeason[\s\S]{0,3000}openDiscordInvite/,
+    /handleInstallSeason[\s\S]{0,3200}openDiscordInvite/,
     'a Discord-only season must open its community download path',
   )
   assert.match(
@@ -2400,8 +2466,14 @@ function testInstallSeasonRequiresExplicitClick() {
   // own launcher owns the download. Metadata alone is not enough: the preflight
   // must check the imported record and the documented install locations.
   assert.match(app, /const ensureSeasonLauncher = useCallback\(/)
+  const ensureSeasonLauncherStart = app.indexOf('const ensureSeasonLauncher = useCallback(')
+  const ensureSeasonLauncherEnd = app.indexOf('// A pinned season route', ensureSeasonLauncherStart)
+  const ensureSeasonLauncherBody = app.slice(
+    ensureSeasonLauncherStart,
+    ensureSeasonLauncherEnd > ensureSeasonLauncherStart ? ensureSeasonLauncherEnd : undefined,
+  )
   assert.equal(
-    app.includes('fetchCommunityLauncherStatus'),
+    ensureSeasonLauncherBody.includes('fetchCommunityLauncherStatus'),
     false,
     'Step 1 must use the validated detector, not the raw imported record',
   )
@@ -2542,7 +2614,7 @@ function testInstallSeasonRequiresExplicitClick() {
   assert.match(MAIN, /AppActivate\(\$\{process\.pid\}\)/, 'Windows focus must activate the real window')
   assert.match(
     MAIN,
-    /revealCompanionSignInWindow\(started\.pid, launcherNames\)/,
+    /showCompanionLauncherProcess\(started\.pid, launcherNames\)/,
     'the launcher sign-in must open the actual launcher app at full size',
   )
   assert.doesNotMatch(
@@ -2563,15 +2635,19 @@ function testLauncherSignInReveal() {
   // reveal: it re-resolves the window owner and only accepts a visible,
   // restored window, instead of trusting the first PID scan.
   const automation = read('electron/companionAutomation.cjs')
-  const revealAt = MAIN.indexOf('async function revealCompanionSignInWindow(')
+  const revealAt = MAIN.indexOf('async function showCompanionLauncherProcess(')
   assert.ok(revealAt > 0, 'sign-in must own one reveal helper')
   const revealBody = MAIN.slice(
     revealAt,
     MAIN.indexOf('async function openProviderLauncherEntry(', revealAt),
   )
   assert.match(revealBody, /findCompanionWindowPid\(candidates\)/, 'the reveal must re-resolve the window owner')
-  assert.match(revealBody, /warmCompanionLauncherWindow\(pid/, 'the reveal must warm the adopted window')
-  assert.match(revealBody, /showCompanionLauncher\(pid/, 'the reveal must show the real app window')
+  assert.match(revealBody, /showCompanionLauncher\(pid/, 'the reveal must show the real app window first')
+  assert.doesNotMatch(
+    revealBody,
+    /warmCompanionLauncherWindow/,
+    'opening must not wait for a multi-second warm-up before it shows the launcher',
+  )
   assert.match(revealBody, /visible: false, pid/, 'a failed reveal must be reported, not assumed')
   assert.match(automation, /IsIconic/, 'the reveal must detect a minimized launcher')
   assert.match(
@@ -2603,16 +2679,21 @@ function testLauncherSignInReveal() {
   assert.ok(playAt > signInAt, 'sign-in must return before the Play automation')
   assert.match(
     preparedBody.slice(signInAt, playAt),
-    /revealCompanionSignInWindow\(preparedPid/,
+    /showCompanionLauncherProcess\(preparedPid/,
     'an adopted prepare session must reveal its real window for sign-in',
   )
   assert.match(
     handoff,
-    /await delay\(400\)[\s\S]{0,600}?const revealed = await revealCompanionSignInWindow\(started\.pid, launcherNames\)/,
+    /const revealed = await showCompanionLauncherProcess\(started\.pid, launcherNames\)/,
     'an adopted launcher must reveal its real window for sign-in',
   )
+  assert.doesNotMatch(
+    handoff,
+    /await delay\(400\)[\s\S]{0,600}?showCompanionLauncherProcess\(started\.pid/,
+    'opening a launcher must not wait 400ms before it is shown',
+  )
   assert.ok(
-    (handoff.match(/revealCompanionSignInWindow\(started\.pid, launcherNames\)/g) || []).length >= 2,
+    (handoff.match(/showCompanionLauncherProcess\(started\.pid, launcherNames\)/g) || []).length >= 2,
     'both the runtime and community launcher adopt paths must reveal the window',
   )
 
@@ -2669,11 +2750,24 @@ function testLauncherCatalogExpansion() {
 }
 
 async function testDiscoveryOnlyStatus() {
-  const requests = []
+  const gameRequests = []
+  let discordRequests = 0
   const server = http.createServer((request, response) => {
-    requests.push(request.url)
+    gameRequests.push(request.url)
     response.writeHead(200, { 'content-type': 'application/json' })
-    response.end(JSON.stringify({ ok: true }))
+    response.end(
+      JSON.stringify(
+        request.url === '/matches'
+          ? {
+              matches: [
+                { players: 35, status: 'In Progress' },
+                { players: 32, status: 'In Progress' },
+                { players: 99, status: 'Ended' },
+              ],
+            }
+          : { ok: true },
+      ),
+    )
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
@@ -2684,15 +2778,25 @@ async function testDiscoveryOnlyStatus() {
       const provider = catalog.find((entry) => entry.id === id)
       assert.ok(provider, `${id} must be a real catalog entry`)
       const status = await probeProviderStatus(provider, {
-        fetchImpl: async () => {
-          requests.push(provider.backendUrl)
+        fetchImpl: async (url) => {
+          if (String(url).includes('discord.com/api/v10/invites/')) {
+            discordRequests += 1
+            return new Response(JSON.stringify({ approximate_presence_count: 19 }), {
+              status: 200,
+              headers: { 'content-type': 'application/json' },
+            })
+          }
+          gameRequests.push(provider.backendUrl)
           return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
         },
       })
       assert.equal(status.online, false, `${id} must never become ONLINE from a website probe`)
       assert.match(status.reason, /discovery only/, `${id} must report a discovery-only reason`)
+      assert.equal(status.communityPlayers, 19, `${id} must expose its community count separately`)
+      assert.equal(status.populationSource, 'discord')
     }
-    assert.equal(requests.length, 0, 'discovery-only links must not be probed at all')
+    assert.equal(gameRequests.length, 0, 'discovery-only links must not be probed as game servers')
+    assert.equal(discordRequests, 5, 'each discovery-only Discord community must be sampled once')
 
     const runtimeStatus = await probeProviderStatus({
       id: 'runtime-check',
@@ -2702,7 +2806,19 @@ async function testDiscoveryOnlyStatus() {
       backendUrl,
     })
     assert.equal(runtimeStatus.online, true, 'real runtimes must still get a live probe')
-    assert.equal(requests.length, 1, 'a real runtime must reach its health endpoint')
+    assert.equal(gameRequests.length, 1, 'a real runtime must reach its health endpoint')
+    const matchStatus = await probeProviderStatus({
+      id: 'match-count-check',
+      mode: 'external',
+      launchKind: 'official',
+      runtime: { kind: 'exe', label: 'Match count runtime' },
+      statusUrl: `http://127.0.0.1:${port}/matches`,
+    })
+    assert.equal(matchStatus.online, true)
+    assert.equal(matchStatus.players, 67, 'match arrays must sum only live-player entries')
+    assert.equal(matchStatus.populationSource, 'provider')
+    assert.equal(matchStatus.communityPlayers, undefined, 'a real match count must not use Discord presence')
+    assert.equal(gameRequests.length, 2, 'the match endpoint must be probed once')
     assert.match(
       read('src/lib/launcherHub.ts'),
       /live\?\.online === true[\s\S]{0,180}provider\.runtime[\s\S]{0,120}provider\.mode === 'global_live'/,
@@ -2831,8 +2947,8 @@ function testCompanionDownloadHandoff() {
     'every provider runtime install path must use the Defender scan',
   )
 
-  // The launcher opens hidden, with the downloaded build folder, and Play
-  // reveals that exact process for the one-time sign-in.
+  // The launcher opens visibly, with the downloaded build folder, and Play
+  // reuses that exact process.
   const prepareAt = MAIN.indexOf('async function startCompanionDownload(')
   assert.ok(prepareAt > 0, 'main must own the companion download handoff')
   const prepareBody = MAIN.slice(
@@ -2841,27 +2957,26 @@ function testCompanionDownloadHandoff() {
   )
   assert.match(prepareBody, /windowsHide: true/)
   assert.match(prepareBody, /VAULTED_BUILD_FOLDER: safeFolder/)
-  assert.match(prepareBody, /startCompanionWindowHider\(id, child\.pid\)/)
   assert.match(prepareBody, /companionPrepareSessions\.set\(id/)
   assert.match(
     prepareBody,
-    /startImportedCommunityLauncher\(id, \{\s*folder: safeFolder,\s*hidden: !visible/,
-    'the launcher handoff must be able to show its own download window',
+    /startImportedCommunityLauncher\(id, \{\s*folder: safeFolder,\s*hidden: false/,
+    'the launcher handoff must show its own download window',
   )
   assert.match(
     prepareBody,
-    /if \(visible\)[\s\S]{0,220}?showCompanionLauncher/,
-    'a season install must reveal the launcher that owns the download',
+    /showCompanionLauncherProcess\(\s*child\.pid/,
+    'a season install must show the launcher that owns the download',
   )
-  assert.match(
+  assert.doesNotMatch(
     prepareBody,
     /startCompanionWindowHider\(id, child\.pid\)/,
-    'a background prepare handoff must still hide the launcher',
+    'a prepare handoff must not hide the launcher the player just opened',
   )
   assert.doesNotMatch(
     prepareBody,
     /startHiddenWindowWatcher/,
-    'the 6-hour watcher would hide the launcher again when Play reveals it',
+    'the 6-hour watcher would put the launcher back under a hider when Play shows it',
   )
   assert.match(
     MAIN,
@@ -2870,18 +2985,18 @@ function testCompanionDownloadHandoff() {
   )
   assert.match(
     MAIN,
-    /beginCompanionAutoPlay\(\{[\s\S]{0,260}?preparedPid/,
+    /beginCompanionAutoPlay\(\{[\s\S]{0,260}?launcherPid: playPid/,
     'Play must auto-select the prepared build instead of only revealing the launcher',
   )
   assert.match(
     MAIN,
-    /visible: false,[\s\S]{0,120}?autoPlay: true/,
-    'the prepared Play handoff must automate Play without revealing the launcher',
+    /visible: true,[\s\S]{0,120}?autoPlay: true/,
+    'the prepared Play handoff must automate Play with the launcher visible',
   )
   assert.match(
     MAIN,
-    /startCompanionWindowHider\(id, running\[0\]\)/,
-    'a bootstrapper handoff must move the prepare hider to the real process',
+    /showCompanionLauncherProcess\(running\[0\]/,
+    'a bootstrapper handoff must show the real process',
   )
   assert.match(MAIN, /arc:start-companion-download/)
   assert.match(
@@ -2958,16 +3073,27 @@ async function testDiscordOnlyNeverCountsOnline() {
   // A Discord-only project with no public game-server endpoint and no
   // companion launcher must never be probed as a live server. Slurp is still
   // unverified, unlike the matched ARC / SunSet / VYNX routes.
-  let fetched = 0
+  let gameFetched = 0
+  let discordFetched = 0
   const slurp = providerCatalog().find((entry) => entry.id === 'slurp')
   assert.ok(slurp, 'Slurp must remain in the catalog for its Discord gate')
   const status = await probeProviderStatus(slurp, {
-    fetchImpl: async () => {
-      fetched += 1
+    fetchImpl: async (url) => {
+      if (String(url).includes('discord.com/api/v10/invites/')) {
+        discordFetched += 1
+        return new Response(JSON.stringify({ approximate_presence_count: 321 }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        })
+      }
+      gameFetched += 1
       return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
     },
   })
-  assert.equal(fetched, 0, 'a Discord-only route must not be probed as a game server')
+  assert.equal(gameFetched, 0, 'a Discord-only route must not be probed as a game server')
+  assert.equal(discordFetched, 1, 'its public Discord presence may still be sampled')
+  assert.equal(status.communityPlayers, 321, 'the Discord count must stay separate from game players')
+  assert.equal(status.players, undefined, 'community presence must never become a player count')
   assert.equal(status.online, false, 'a Discord invite is not a live game server')
   assert.match(status.reason || '', /Discord\/website gate/i)
 
@@ -3090,6 +3216,822 @@ function testOnlineBadgeColors() {
   assert.match(list, /onlineIsUnavailable\(playMode\)/)
   assert.match(list, /seasonStatusLabel\(playMode\)/)
   assert.match(playMode, /ONLINE_UNAVAILABLE_LABEL = 'ONLINE UNAVAILABLE'/)
+}
+
+function testEveryLauncherCardShowsLivePlayerCount() {
+  // The player-count row is part of the shared card, so every grid (home,
+  // launchers, community) gets it without a per-project one-off.
+  const card = read('src/components/LauncherCard.tsx')
+  const metric = read('src/lib/livePlayerMetric.ts')
+  assert.match(metric, /function livePlayerMetric\(\s*launcher: HubLauncher,/)
+  assert.match(metric, /launcher\.live\?\.players/, 'a card must show an in-game population')
+  assert.match(metric, /launcher\.live\?\.communityPlayers/, 'a card must fall back to labelled Discord presence')
+  assert.match(metric, /no public count/, 'a card must state when no public count exists')
+  assert.match(metric, /checking live count/, 'a card must show its first-poll state')
+  assert.match(metric, /This is community presence, not in-game players/, 'presence must not be called players')
+  const count = read('src/components/LivePlayerCount.tsx')
+  assert.match(count, /aria-label=\{playerMetric\.title\}/, 'the count must have an accessible explanation')
+  assert.match(count, /<Users/, 'the count must have a people icon')
+  assert.match(card, /<LivePlayerCount/, 'the shared launcher card must render the count row')
+  assert.match(
+    card,
+    /liveStatusError={liveStatusError}/,
+    'the card must pass the live error state into its count row',
+  )
+
+  // Behavior, not just source shape: a cached count is never shown as current
+  // after a failed poll, and a settled first poll never says "checking" again.
+  const { livePlayerMetric } = loadBundledTsModule('src/lib/livePlayerMetric.ts')
+  assert.equal(
+    livePlayerMetric({ live: { players: 40 } }, { error: true }).tone,
+    'unavailable',
+    'a failed poll must not leave a stale player count looking live',
+  )
+  assert.equal(
+    livePlayerMetric({ live: null }, { checked: true }).label,
+    'no public count',
+    'a settled first poll must not keep saying checking live count',
+  )
+  assert.equal(
+    livePlayerMetric({ live: { populationExpected: true } }, {}).label,
+    'checking live count',
+    'the pre-first-poll state must still say checking',
+  )
+  assert.match(
+    read('src/components/HubLaunchersView.tsx'),
+    /liveStatusError={liveStatusError}/,
+    'All Online Launchers must pass its error state into every card',
+  )
+  assert.match(
+    read('src/components/HubCommunityView.tsx'),
+    /const liveSettled = liveStatusChecked && !liveStatusError/,
+    'the community view must not present stale counts after a failed poll',
+  )
+
+  const hub = read('src/lib/launcherHub.ts')
+  assert.match(hub, /live,\s*\n\s*accent:/, 'link-only cards must still carry their live count state')
+  assert.match(
+    hub,
+    /status: statusFor\(primary, liveCapable \? live : null\)/,
+    'a community count must never promote a discovery-only card to ONLINE',
+  )
+  assert.match(
+    hub,
+    /function liveCountScore[\s\S]{0,240}livePeoplePopulation\(live\)/,
+    'alias selection must use the same positive population rule as the online tab',
+  )
+  assert.match(
+    hub,
+    /function livePeoplePopulation[\s\S]{0,260}live\.players > 0[\s\S]{0,180}live\.communityPlayers > 0/,
+    'a positive in-game sample must outrank community presence',
+  )
+  assert.match(
+    hub,
+    /sort\(\(left, right\) => liveCountScore\(right\) - liveCountScore\(left\)\)/,
+    'a card must choose the most informative live sample from its aliases',
+  )
+  for (const view of [
+    'HubHome.tsx',
+    'HubLaunchersView.tsx',
+    'HubLibraryView.tsx',
+    'HubCommunityView.tsx',
+    'HubDownloadsView.tsx',
+  ]) {
+    assert.match(
+      read(`src/components/${view}`),
+      /<LauncherCard|<LivePlayerCount|livePlayerMetric/,
+      `${view} must use the shared count row`,
+    )
+  }
+  const home = read('src/components/HubHome.tsx')
+  assert.match(home, /<LivePlayerCount/, 'recently used launcher cards must show their live count')
+  assert.match(
+    home,
+    /livePlayerTotal/,
+    'the home total must count only online in-game players',
+  )
+  assert.doesNotMatch(home, /communityPlayers/, 'Discord presence must not inflate the player total')
+  assert.match(
+    read('src/components/HubCommunityView.tsx'),
+    /<LivePlayerCount/,
+    'community launcher cards must show their live count',
+  )
+  const downloads = read('src/components/HubDownloadsView.tsx')
+  assert.match(downloads, /<LivePlayerCount/, 'active download cards must show their live count')
+  assert.match(
+    downloads,
+    /<LivePlayerCount[^>]+inline/,
+    'installed and adoptable launcher cards must show the shared live count',
+  )
+  assert.match(
+    read('src/components/HubCommunityView.tsx'),
+    /livePlayerTotal/,
+    'the community total must count only online in-game players',
+  )
+
+  const status = read('electron/providerStatus.cjs')
+  assert.match(status, /function discordPopulation\(provider\)/, 'status probes must resolve Discord gates')
+  assert.match(status, /DISCORD_CACHE_TTL_MS = 30_000/, 'presence polling must stay rate-limit safe')
+  assert.match(status, /DISCORD_MAX_CONCURRENT = 2/, 'Discord presence must use a conservative request budget')
+  assert.match(status, /DISCORD_START_INTERVAL_MS = 250/, 'Discord presence must be staggered')
+  assert.match(status, /DISCORD_MISSING_INVITE_TTL_MS = 5 \* 60_000/, 'dead invites must not be retried every poll')
+  assert.match(status, /if \(value === undefined\)/, 'a malformed success must be detected')
+  assert.match(status, /cacheDiscordFailure\(invite\)/, 'failed and malformed samples must preserve a prior good count')
+  assert.match(
+    status,
+    /response\.status === 404[\s\S]{0,500}cacheDiscordFailure\(invite, DISCORD_MISSING_INVITE_TTL_MS, true\)/,
+    'a missing invite must be cached as a long-lived failure',
+  )
+  assert.equal(
+    providerCatalog().find((provider) => provider.id === 'hestia-official')?.statusUrl,
+    'https://ogfn.org/api/servers',
+    'Hestia must read its public match API',
+  )
+  assert.match(
+    status,
+    /\.\.\.\(await presenceFields\(\)\)/,
+    'failed backends must still expose a labelled community presence count',
+  )
+}
+
+function testAllLaunchersAndOnlineLaunchersTabs() {
+  // Every provider the app knows about must map to a card. Aliases (including
+  // the bundled EZFN Hybrid profile) fold into their project instead of
+  // disappearing or producing a duplicate card.
+  const hub = loadBundledTsModule('src/lib/launcherHub.ts')
+  const catalog = providerCatalog()
+  const cards = hub.buildLauncherCards(catalog, [], {}, {}, {})
+  const rebootCard = cards.find((card) => card.key === 'reboot-community')
+  assert.ok(rebootCard, 'Project Reboot must have a card')
+  const chapterOgCard = cards.find((card) => card.key === 'chapter-og')
+  assert.ok(chapterOgCard, 'Project Chapter OG must have a card')
+  assert.equal(
+    chapterOgCard.seasonTag,
+    'Ch2 S2 · community build',
+    'Chapter OG must not display a build version its public sources disagree on',
+  )
+  assert.equal(
+    chapterOgCard.supportLine,
+    'Supports: Ch2 S2 · community build',
+    'the Chapter OG badge must stay honest about the unverified build number',
+  )
+  assert.match(
+    rebootCard.tagline,
+    /many seasons in one launcher/i,
+    'Reboot must be described as a multi-season launcher',
+  )
+  assert.match(
+    rebootCard.tagline,
+    /player-hosted online servers/i,
+    'Reboot must be described by its online servers, not as local-only',
+  )
+  assert.doesNotMatch(
+    rebootCard.tagline,
+    /local-lobby|never starts its local backend/i,
+    'the Reboot card must not claim it is a local-lobby-only project',
+  )
+  assert.match(
+    rebootCard.supportLine,
+    /Many seasons · online servers/,
+    'the Reboot badge must state its multi-season online support',
+  )
+  assert.doesNotMatch(
+    rebootCard.supportLine,
+    /local lobbies only/i,
+    'the Reboot badge must not say local lobbies only',
+  )
+  const represented = new Set(cards.flatMap((card) => card.providerIds))
+  assert.equal(
+    represented.size,
+    catalog.length,
+    'All Launchers must cover every available provider in the catalog',
+  )
+  for (const provider of catalog) {
+    assert.ok(represented.has(provider.id), `${provider.id} must have a launcher card`)
+  }
+  assert.equal(new Set(cards.map((card) => card.key)).size, cards.length, 'launcher keys must be unique')
+
+  const live = (value) => ({ live: value })
+  assert.equal(
+    hub.launcherOnlinePopulation(live({ online: true, players: 42 })),
+    42,
+    'an online in-game population must qualify',
+  )
+  assert.equal(
+    hub.launcherOnlinePopulation(live({ online: true, communityPlayers: 17 })),
+    17,
+    'labelled community presence must qualify when there is no in-game sample',
+  )
+  assert.equal(
+    hub.launcherOnlinePopulation(live({ online: true, players: 0, communityPlayers: 900 })),
+    900,
+    'positive community presence must qualify an otherwise empty online server',
+  )
+  assert.equal(
+    hub.launcherOnlinePopulation(live({ online: false, players: 42, communityPlayers: 900 })),
+    0,
+    'an offline launcher must never appear in the online tab',
+  )
+  assert.equal(hub.launcherOnlinePopulation(live({ online: true })), 0, 'a bare health check has no people')
+  assert.equal(hub.launcherOnlinePopulation(live(null)), 0, 'a missing sample has no people')
+  assert.equal(hub.launcherHasPeopleOnline(live({ online: true, players: 1 })), true)
+  assert.equal(hub.launcherHasPeopleOnline(live({ online: true, players: 0 })), false)
+  assert.equal(
+    hub.launcherHasPeopleOnline(live({ online: true, players: 0, communityPlayers: 1 })),
+    true,
+    'the online tab must include a launcher with positive community presence',
+  )
+  const aliasCards = hub.buildLauncherCards(
+    [
+      {
+        id: 'era',
+        name: 'Project Era',
+        label: 'Era',
+        mode: 'global_live',
+        supportedSeasons: ['ch1-s1'],
+        live: { providerId: 'era', online: true, players: 0 },
+      },
+      {
+        id: 'era-official',
+        name: 'Project Era',
+        label: 'Era official',
+        mode: 'external',
+        supportedSeasons: ['ch1-s1'],
+        live: { providerId: 'era-official', online: true, communityPlayers: 50 },
+      },
+    ],
+    [],
+    {},
+    {},
+    {},
+  )
+  assert.equal(aliasCards.length, 1, 'aliases of one project must share one card')
+  assert.equal(
+    hub.launcherOnlinePopulation(aliasCards[0]),
+    50,
+    'an alias group must keep its best positive people sample',
+  )
+  assert.equal(
+    hub.launcherHasPeopleOnline(aliasCards[0]),
+    true,
+    'an alias zero must not hide a populated sibling',
+  )
+
+  const view = read('src/components/HubLaunchersView.tsx')
+  assert.match(view, /filterOnlineHubLaunchers/, 'the online view must use the shared online rule')
+  assert.match(view, /All Online Launchers/, 'the online tab must have its own title')
+  assert.match(view, /onlineTotal/, 'the online tab must show how many launchers are populated')
+  assert.match(view, /checkingLive/, 'the online tab must not claim it is empty before the first poll')
+  assert.match(view, /Checking live launchers/, 'the first-poll state must be explicit')
+  const sidebar = read('src/components/HubSidebar.tsx')
+  assert.match(sidebar, /id: 'launchers', label: 'All Launchers'/, 'the catalog tab must be labelled All Launchers')
+  assert.match(
+    sidebar,
+    /id: 'online-launchers', label: 'All Online Launchers'/,
+    'the sidebar must expose the All Online Launchers tab',
+  )
+  assert.match(APP, /view === 'online-launchers'/, 'the online tab must have a routed view')
+  assert.match(APP, /liveStatusChecked=\{providerLiveChecked\}/, 'the online tab must know when polling has settled')
+  assert.match(
+    read('src/components/HubHome.tsx'),
+    /const homeCards = sorted/,
+    'the All Launchers filter on Home must not truncate the catalogue to six cards',
+  )
+
+  const { filterOnlineHubLaunchers } = loadBundledTsModule('src/lib/hubFilters.ts')
+  const sample = (key, live) => ({
+    key,
+    name: key,
+    label: key,
+    tagline: `${key} tagline`,
+    supportLine: 'Supports: test',
+    season: { label: 'Ch1 S1' },
+    status: live?.online ? 'ONLINE' : 'COMMUNITY',
+    live,
+  })
+  const onlineLaunchers = filterOnlineHubLaunchers(
+    [
+      sample('Quiet Project', { online: true, communityPlayers: 3 }),
+      sample('Empty Project', { online: true, players: 0 }),
+      sample('Offline Project', { online: false, communityPlayers: 900 }),
+      sample('No Sample Project', null),
+      sample('Busy Project', { online: true, players: 240 }),
+      sample('Mixed Project', { online: true, players: 0, communityPlayers: 77 }),
+    ],
+    '',
+  )
+  assert.deepEqual(
+    onlineLaunchers.map((entry) => entry.key),
+    ['Busy Project', 'Mixed Project', 'Quiet Project'],
+    'the online tab must list every populated online launcher and nothing else, busiest first',
+  )
+  assert.deepEqual(
+    filterOnlineHubLaunchers(
+      [
+        sample('Quiet Project', { online: true, communityPlayers: 3 }),
+        sample('Busy Project', { online: true, players: 240 }),
+      ],
+      'quiet',
+    ).map((entry) => entry.key),
+    ['Quiet Project'],
+    'the online tab search must narrow the live list',
+  )
+
+  // A live total must never add a cached population from an offline launcher.
+  assert.equal(
+    hub.livePlayerTotal([
+      { live: { online: true, players: 40 } },
+      { live: { online: false, players: 900 } },
+      { live: { online: true, players: 0 } },
+      { live: null },
+    ]),
+    40,
+    'only online in-game populations may count toward the live total',
+  )
+  const home = read('src/components/HubHome.tsx')
+  assert.match(home, /livePlayerTotal/, 'Home must use the online-only live total')
+  assert.match(
+    home,
+    /liveStatusChecked\s*\?\s*`\$\{onlineLaunchers\} launcher routes checked live`/,
+    'Home must not claim routes were checked before the first live sample',
+  )
+  assert.match(
+    APP,
+    /liveStatusChecked=\{providerLiveChecked\}/,
+    'Home must receive the real first-poll state',
+  )
+
+  // Success is only reported after the operation is verified and persisted.
+  assert.match(
+    MAIN,
+    /ipcMain\.handle\('arc:resolve-build-folder'/,
+    'Add Build must be able to verify a typed folder against the real client',
+  )
+  assert.match(
+    read('electron/preload.cjs'),
+    /resolveBuildFolder: \(folder\) => ipcRenderer\.invoke\('arc:resolve-build-folder'/,
+    'the verified folder check must reach the renderer',
+  )
+  assert.match(
+    read('src/lib/launch.ts'),
+    /export async function resolveBuildFolder\(/,
+    'the renderer needs the verified folder helper',
+  )
+  assert.match(
+    APP,
+    /if \(!native\)[\s\S]{0,220}Adding builds needs the desktop app/,
+    'Add Build must not accept an unverified folder in a browser preview',
+  )
+  assert.match(
+    APP,
+    /const resolved = await resolveBuildFolder\(typed\)/,
+    'Add Build must await the real folder check before reporting success',
+  )
+  assert.match(
+    APP,
+    /const saved = await rememberInstalledBuild\(/,
+    'build success must wait for profiles.json to be written',
+  )
+  assert.match(
+    APP,
+    /Promise<\{ detections: DetectedBuild\[\]; saved: boolean \}>/,
+    'a scan must report whether its profile write succeeded',
+  )
+  assert.match(
+    APP,
+    /await saveProfilesState\(nextProfiles\)/,
+    'a scan must await the profile write instead of claiming it happened',
+  )
+  assert.match(
+    APP,
+    /\} else if \(saved\) \{\s*\n\s*pushToast\(\{\s*\n\s*tone: 'success',\s*\n\s*title: 'Existing builds are ready'/,
+    'the scan success toast must be conditional on a real save',
+  )
+  assert.match(
+    APP,
+    /if \(!detection\?\.installed && runtimeStatus\?\.installed !== true\)/,
+    'an installed runtime must be verified before the success toast',
+  )
+  assert.match(
+    APP,
+    /if \(!detection\?\.installed && status\?\.installed !== true\)/,
+    'an imported launcher must be verified before it is marked installed',
+  )
+  assert.match(
+    APP,
+    /fetchCommunityLauncherStatus/,
+    'an imported launcher must confirm the recorded executable',
+  )
+
+  // Settings has the same requirement as Add Build: a folder is only linked
+  // when the real client is inside it, and success waits for the write.
+  assert.match(
+    APP,
+    /const picked = await pickExistingBuildFolder\(\)[\s\S]{0,1800}const saved = await rememberInstalledBuild\(next, picked\.folder\)/,
+    'Settings must verify the folder and await the profile write before success',
+  )
+
+  // A scan result carries whether profiles.json was actually written; every
+  // startup toast must depend on that, not just on the number of detections.
+  assert.match(APP, /return \{ count: detections\.length, saved \}/)
+  assert.match(
+    APP,
+    /scanExistingBuilds\(\{ quiet: true, rootOverride: root \}\)[\s\S]{0,260}count > 0 && saved \? 'success' : 'info'/,
+    'the Settings scan toast must not claim success when the save failed',
+  )
+  assert.match(
+    APP,
+    /scanExistingBuilds\(\{ quiet: true \}\)\.then\(\(\{ count, saved \}\)[\s\S]{0,120}count === 0 \|\| !saved/,
+    'the startup scan toast must require a successful save',
+  )
+
+  // Stop is only successful when the post-kill check finds no launcher process.
+  assert.match(
+    MAIN,
+    /const survivors = await waitForProviderLauncherExit\(id\)[\s\S]{0,120}stopped: stopped && survivors === 0/,
+    'the native close must wait for and report survivors instead of assuming success',
+  )
+  assert.match(
+    MAIN,
+    /async function waitForProviderLauncherExit\([\s\S]{0,500}if \(pids\.size === 0\) return 0/,
+    'the native close must prove the launcher process is gone',
+  )
+  assert.match(
+    MAIN,
+    /communityLauncherExecutable\(id, communityLauncherRoot\(\)\)/,
+    'an imported launcher must be verified by its recorded executable after close',
+  )
+  assert.match(
+    APP,
+    /const result = await stopProviderLauncher\(providerId\)[\s\S]{0,240}else if \(result\.survivors > 0\) failures \+= 1[\s\S]{0,160}if \(failures > 0\)/,
+    'the launcher UI must fail when any process survives the close',
+  )
+
+  // The Stop button only resets to Play after the native close confirms every
+  // game image is gone; otherwise the card returns to Running.
+  assert.match(
+    MAIN,
+    /const remainingGame = await processPidsByImage\(FORTNITE_GAME_IMAGES\)[\s\S]{0,120}closed: gameGone/,
+    'Stop must verify the game process is gone before reporting success',
+  )
+  assert.match(
+    APP,
+    /if \(!closed\)[\s\S]{0,600}setRunningId\(build\.id\)/,
+    'a failed Stop must keep the card on Running',
+  )
+  assert.match(
+    APP,
+    /\/\/ The IPC itself failed[\s\S]{0,300}setRunningId\(build\.id\)/,
+    'a thrown Stop must also keep the card on Running',
+  )
+
+  // No install path may make the card ready before its profile write lands.
+  assert.match(
+    APP,
+    /const saved = await rememberInstalledBuild\(linked, folder\)[\s\S]{0,520}if \(!saved\) return[\s\S]{0,380}setBuilds/,
+    'Add/Link must not update the card before the profile write',
+  )
+  assert.match(
+    APP,
+    /const saved = await rememberInstalledBuild\(next, picked\.folder\)[\s\S]{0,160}if \(!saved\) return[\s\S]{0,260}setBuilds/,
+    'Settings must not update the card before the profile write',
+  )
+  assert.match(
+    APP,
+    /const saved = await rememberInstalledBuild\(downloaded, result\.folder, providerId\)[\s\S]{0,80}if \(!saved\) \{[\s\S]{0,140}return[\s\S]{0,320}setBuilds/,
+    'a launcher download must not look installed before the profile write',
+  )
+  assert.match(
+    APP,
+    /const saved = await rememberInstalledBuild\(synced, result\.folder\)[\s\S]{0,80}if \(!saved\) \{[\s\S]{0,160}return null[\s\S]{0,320}setBuilds/,
+    'a provider sync must not look installed before the profile write',
+  )
+  assert.match(
+    APP,
+    /const saved = await rememberInstalledBuild\(next, recovered\.folder\)[\s\S]{0,300}if \(!saved\)[\s\S]{0,200}throw new Error/,
+    'Auto-Fix recovery must fail loudly when its profile write fails',
+  )
+
+  // Uninstall/unlink success is also withheld until the profile removal lands.
+  assert.match(
+    APP,
+    /async \(build: Build\): Promise<boolean>[\s\S]{0,260}await saveProfilesState\(next\)[\s\S]{0,120}return true/,
+    'profile removal must be awaited and report success',
+  )
+  assert.match(
+    APP,
+    /const saved = await forgetBuildProfile\(build\)[\s\S]{0,1040}return saved/,
+    'clearing an install must return the profile write result',
+  )
+  assert.match(
+    APP,
+    /const saved = await clearBuildInstall\(build, \{ force: managed \}\)[\s\S]{0,260}if \(!saved\) return/,
+    'Delete Build must not claim success before profiles.json is written',
+  )
+  assert.match(
+    APP,
+    /for \(const build of managedSeasons\)[\s\S]{0,900}await clearBuildInstall\(build, \{ force: true \}\)/,
+    'hub delete must await every managed season profile removal',
+  )
+  assert.match(
+    APP,
+    /for \(const build of customSeasons\)[\s\S]{0,180}await clearBuildInstall\(build\)/,
+    'hub unlink must await every custom season profile removal',
+  )
+  assert.match(
+    APP,
+    /if \(profilesRef\.current === next\) \{[\s\S]{0,180}setProfiles\(previous\)/,
+    'a failed profile write must roll back the optimistic UI state',
+  )
+
+  // A failed live poll settles the first-check state with an honest retry note.
+  assert.match(
+    APP,
+    /setProviderLiveChecked\(true\)\s*\n\s*setProviderLiveError\(true\)/,
+    'a failed live poll must leave the checking state and mark an error',
+  )
+  const launcherView = read('src/components/HubLaunchersView.tsx')
+  assert.match(launcherView, /liveStatusError/, 'the online tab must accept the live error state')
+  assert.match(
+    launcherView,
+    /const liveUnavailable = onlineOnly && !checkingLive && liveStatusError/,
+    'a failed poll must mark live status unavailable even with a stale non-empty sample',
+  )
+  assert.match(
+    launcherView,
+    /if \(liveUnavailable\) return \[\]/,
+    'the online tab must hide stale counts while live status is unavailable',
+  )
+  assert.match(
+    read('src/components/HubTitleBar.tsx'),
+    /onlineError \? 'status unavailable'/,
+    'the title bar must not show an old online count after a failed poll',
+  )
+  assert.match(
+    launcherView,
+    /Live launcher status is unavailable right now\./,
+    'the online tab must explain an unavailable live check',
+  )
+  assert.match(
+    launcherView,
+    /does not claim any launcher is online or offline while the check is unavailable/,
+    'the online tab must not invent an offline result when status is unavailable',
+  )
+
+  // Exercise the real folder resolver, not only source text: a build root or
+  // its Win64 folder resolves to the canonical root and exact executable, and
+  // a folder without the client is rejected.
+  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'vaulted-resolve-'))
+  try {
+    const buildRoot = path.join(tempRoot, '14.60')
+    const executable = path.join(
+      buildRoot,
+      'FortniteGame',
+      'Binaries',
+      'Win64',
+      'FortniteClient-Win64-Shipping.exe',
+    )
+    fs.mkdirSync(path.dirname(executable), { recursive: true })
+    fs.writeFileSync(executable, 'client')
+
+    for (const candidate of [buildRoot, path.dirname(executable)]) {
+      const resolved = resolveBuildFolder(candidate)
+      assert.equal(resolved.ok, true, `a real client folder must resolve: ${candidate}`)
+      assert.equal(path.resolve(resolved.folder), path.resolve(buildRoot))
+      assert.equal(path.resolve(resolved.executable), path.resolve(executable))
+    }
+
+    const empty = path.join(tempRoot, 'empty-build')
+    fs.mkdirSync(empty)
+    const rejected = resolveBuildFolder(empty)
+    assert.equal(rejected.ok, false, 'a folder without the client must be rejected')
+    assert.match(rejected.error, /FortniteClient-Win64-Shipping\.exe/)
+    assert.equal(resolveBuildFolder(path.join(tempRoot, 'missing')).ok, false)
+  } finally {
+    fs.rmSync(tempRoot, { recursive: true, force: true })
+  }
+}
+
+function testProviderLiveCountAdapter() {
+  // Exercise the actual renderer adapters, not just their source text. A
+  // discovery-only status must carry its community presence through the IPC
+  // bridge while staying offline and keeping players undefined.
+  const { normalizeProviderLiveStatuses } = loadTsModule('src/lib/providerLiveStatus.ts')
+  const statuses = normalizeProviderLiveStatuses({
+    crystal: {
+      providerId: 'crystal',
+      online: false,
+      players: undefined,
+      communityPlayers: 101,
+      populationSource: 'discord',
+      populationLabel: 'Crystal Discord',
+      servers: 0,
+      checkedAt: '2026-12-02T00:00:00.000Z',
+    },
+    neo: {
+      providerId: 'neo',
+      online: true,
+      players: 1234,
+      communityPlayers: 10938,
+      populationSource: 'provider',
+      servers: 1,
+      checkedAt: '2026-12-02T00:00:00.000Z',
+    },
+    broken: { providerId: 'broken', online: false, communityPlayers: -1 },
+    nullCount: { providerId: 'nullCount', online: false, communityPlayers: null },
+    pending: {
+      providerId: 'pending',
+      online: true,
+      populationExpected: true,
+      servers: 1,
+      checkedAt: '2026-12-02T00:00:00.000Z',
+    },
+    missing: {
+      providerId: 'missing',
+      online: false,
+      populationExpected: true,
+      populationMissing: true,
+      servers: 0,
+      checkedAt: '2026-12-02T00:00:00.000Z',
+    },
+  })
+  assert.equal(statuses.crystal.online, false, 'community presence must not make a discovery card online')
+  assert.equal(statuses.crystal.communityPlayers, 101, 'the bridge must keep offline community presence')
+  assert.equal(statuses.crystal.players, undefined, 'community presence must never become players')
+  assert.equal(statuses.crystal.populationSource, 'discord')
+  assert.equal(statuses.crystal.servers, 0)
+  assert.equal(statuses.neo.players, 1234, 'an online provider keeps its real player count')
+  assert.equal(statuses.neo.communityPlayers, 10938, 'community presence stays separately available')
+  assert.equal(statuses.broken.communityPlayers, undefined, 'invalid negative counts are discarded')
+  assert.equal(statuses.nullCount.communityPlayers, undefined, 'null IPC values must not become a false zero')
+  assert.equal(statuses.pending.populationExpected, true, 'a pending community sample must survive the bridge')
+  assert.equal(statuses.missing.populationMissing, true, 'a confirmed-dead invite must survive the bridge')
+  assert.match(
+    read('src/lib/network.ts'),
+    /return normalizeProviderLiveStatuses\(result\)/,
+    'the renderer IPC path must use the tested adapter',
+  )
+
+  const { livePlayerMetric } = loadBundledTsModule('src/lib/livePlayerMetric.ts')
+  const game = livePlayerMetric({ live: { online: true, players: 1234 } })
+  assert.equal(game.value, '1.2K')
+  assert.equal(game.label, 'players playing')
+  assert.equal(game.tone, 'live')
+  const community = livePlayerMetric({ live: { online: false, communityPlayers: 101 } })
+  assert.equal(community.value, '101')
+  assert.equal(community.label, 'in Discord')
+  assert.equal(community.source, 'COMMUNITY')
+  assert.equal(community.tone, 'community')
+  assert.match(community.title, /not in-game players/)
+  assert.equal(livePlayerMetric({ live: null }).source, 'POLLING')
+  assert.equal(livePlayerMetric({ live: { online: false } }).label, 'no public count')
+  assert.equal(
+    livePlayerMetric({ live: { online: true, populationExpected: true } }).label,
+    'checking live count',
+    'a transient community fetch failure must stay in the polling state, not claim no source',
+  )
+  assert.equal(
+    livePlayerMetric({ live: { online: false, populationExpected: true, populationMissing: true } }).label,
+    'no public count',
+    'a confirmed-dead invite must settle on the honest no-source state',
+  )
+  assert.equal(livePlayerMetric({ live: { online: true, players: 0 } }).value, '0')
+  const mixed = livePlayerMetric({
+    live: { online: true, players: 0, communityPlayers: 900 },
+  })
+  assert.equal(mixed.value, '900', 'positive community presence must stay visible')
+  assert.equal(mixed.label, 'in Discord', 'community presence must retain its honest label')
+  assert.equal(mixed.tone, 'community')
+
+  // Render the shared row itself so the test proves what a card displays, not
+  // only that the helper returns the right strings.
+  const React = require('react')
+  const { renderToStaticMarkup } = require('react-dom/server')
+  const { LivePlayerCount } = loadBundledTsModule('src/components/LivePlayerCount.tsx')
+  const render = (live) =>
+    renderToStaticMarkup(React.createElement(LivePlayerCount, { launcher: { live } }))
+  const communityHtml = render({ online: false, communityPlayers: 101, checkedAt: 'now' })
+  assert.match(communityHtml, /101/)
+  assert.match(communityHtml, /in Discord/)
+  assert.match(communityHtml, /COMMUNITY/)
+  assert.doesNotMatch(communityHtml, /players playing/)
+  assert.match(render({ online: true, players: 1234 }).replace(/,/g, ''), /1\.2K/)
+  assert.match(render({ online: true, players: 1234 }), /LIVE/)
+  assert.match(render(null), /checking live count/)
+  assert.match(render({ online: true, populationExpected: true }), /checking live count/)
+  assert.match(
+    render({ online: false, populationExpected: true, populationMissing: true }),
+    /no public count/,
+  )
+  assert.match(render({ online: false }), /no public count/)
+  const inlineHtml = renderToStaticMarkup(
+    React.createElement(LivePlayerCount, {
+      launcher: { live: { online: false, communityPlayers: 101, checkedAt: 'now' } },
+      inline: true,
+    }),
+  )
+  assert.match(inlineHtml, /101 in Discord/)
+  assert.match(inlineHtml, /data-live-count="community"/)
+
+  const { HubDownloadsView } = loadBundledTsModule('src/components/HubDownloadsView.tsx')
+  const downloadLauncher = (key, installed, communityPlayers) => ({
+    key,
+    providerIds: [],
+    primaryProviderId: key,
+    runtimeProviderId: null,
+    launcherProviderId: null,
+    name: key,
+    label: key,
+    tagline: '',
+    seasonIds: [],
+    season: { chapter: 1, season: 1, label: 'Ch1 S1', short: 'S1', accent: { from: '#fff', to: '#000', glow: '#fff' } },
+    seasonTag: 'Ch1 S1',
+    supportLine: 'Supports: test',
+    routeLabel: 'test',
+    status: 'COMMUNITY',
+    safetyLabel: 'Community Project',
+    installed,
+    progress: null,
+    discordUrl: installed ? null : 'https://discord.gg/test',
+    importable: !installed,
+    website: null,
+    runtime: null,
+    launcherLabel: null,
+    live: { providerId: key, online: false, communityPlayers, checkedAt: 'now' },
+    accent: { from: '#fff', to: '#000', glow: '#fff' },
+    glyph: key[0].toUpperCase(),
+  })
+  const noop = () => undefined
+  const downloadsHtml = renderToStaticMarkup(
+    React.createElement(HubDownloadsView, {
+      launchers: [downloadLauncher('InstalledCard', true, 101), downloadLauncher('AdoptCard', false, 202)],
+      onNavigate: noop,
+      onOpen: noop,
+      onClose: noop,
+      onDelete: noop,
+      onDiscord: noop,
+      onRetry: noop,
+      onImport: noop,
+      runningProviderIds: new Set(),
+      closingLauncherKey: null,
+      deletingLauncherKey: null,
+    }),
+  )
+  assert.match(downloadsHtml, /101 in Discord/, 'installed Downloads cards must show their live count')
+  assert.match(downloadsHtml, /202 in Discord/, 'adoptable Downloads cards must show their live count')
+}
+
+async function testMissingDiscordInviteIsNotHammered() {
+  let requests = 0
+  const status = await probeProviderStatus(
+    {
+      id: 'missing-invite-check',
+      name: 'Missing invite check',
+      mode: 'external',
+      launchKind: 'discord',
+      population: { kind: 'discord', invite: 'missinginvite', label: 'Missing Discord' },
+    },
+    {
+      fetchImpl: async () => {
+        requests += 1
+        return new Response(JSON.stringify({ message: 'Unknown Invite', code: 10006 }), {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        })
+      },
+    },
+  )
+  assert.equal(requests, 1, 'a missing invite must not be retried three times')
+  assert.equal(status.communityPlayers, undefined)
+  assert.equal(status.players, undefined)
+  assert.equal(status.populationExpected, true, 'the card must know a community source exists')
+  assert.equal(status.populationMissing, true, 'the dead invite must be distinguished from a transient failure')
+  assert.equal(status.online, false, 'a missing invite must never look like an online server')
+}
+
+async function testDiscordPresenceRetry() {
+  const crystal = providerCatalog().find((provider) => provider.id === 'crystal')
+  assert.ok(crystal, 'Crystal must stay in the catalog')
+  let requests = 0
+  const status = await probeProviderStatus(crystal, {
+    fetchImpl: async () => {
+      requests += 1
+      if (requests === 1) {
+        return new Response('{}', {
+          status: 429,
+          headers: { 'retry-after': '0.001', 'content-type': 'application/json' },
+        })
+      }
+      return new Response(JSON.stringify({ approximate_presence_count: 77 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      })
+    },
+  })
+  assert.equal(requests, 2, 'a rate-limited Discord probe must retry once')
+  assert.equal(status.communityPlayers, 77, 'the retry must keep the community count')
+  assert.equal(status.players, undefined, 'the retry must not create a game-player count')
+  assert.equal(status.online, false, 'a Discord presence retry must not create an online server')
 }
 
 /**
@@ -3275,13 +4217,20 @@ function testCommunityLauncherUnlock() {
   assert.match(MAIN, /startImportedCommunityLauncher/, 'the imported launcher must have a start path')
   assert.match(
     MAIN,
-    /void showCompanionLauncher\(child\.pid\)/,
+    /const shown = await showCompanionLauncherProcess\(child\.pid, launcherNames, \{\s*attempts: \d+\s*\}\)/,
     'an imported community launcher opens visibly for its one-time sign-in',
   )
   assert.match(
     MAIN,
     /function watchCommunityGameStart\(/,
-    'it is hidden only after the real game process starts',
+    'the game-start watcher must keep the launcher open',
+  )
+  const watchStart = MAIN.indexOf('function watchCommunityGameStart(')
+  const watchBody = MAIN.slice(watchStart, watchStart + 4200)
+  assert.doesNotMatch(
+    watchBody,
+    /hideCompanionLauncher|startCompanionWindowHider/,
+    'the game starting must never hide the launcher the player opened',
   )
   assert.match(
     launcher,
@@ -3794,7 +4743,12 @@ function testCompanionPlayWiring() {
   const handoff = MAIN.slice(openAt, launchAt)
   assert.match(handoff, /beginCompanionAutoPlay\(/, 'Play must press the launcher Play automatically')
   assert.match(handoff, /watchCommunityGameStart\(/, 'Play must wait for the real client')
-  assert.match(handoff, /hidden: true/, 'the companion must start hidden')
+  assert.match(handoff, /hidden: false/, 'the companion must start visibly')
+  assert.match(
+    handoff,
+    /showCompanionLauncherProcess\(imported\.pid/,
+    'an imported community launcher must be shown on Play',
+  )
   assert.match(
     handoff,
     /onSpawn: \(child\) => watchCommunityLauncherExit\(id, child, names\)/,
@@ -3852,6 +4806,103 @@ function testCompanionPlayWiring() {
   )
 }
 
+/**
+ * The player rule for every launcher: the card's green button opens it on the
+ * same click, the launcher window is shown immediately, and Play never hides it
+ * when Fortnite starts. Every card surface routes to the same handler.
+ */
+function testEveryLauncherOpensAndStaysOpen() {
+  const openAt = MAIN.indexOf('async function openProviderLauncherEntry(')
+  const handoff = MAIN.slice(
+    openAt,
+    MAIN.indexOf('async function launchOnlineProvider(', openAt),
+  )
+  assert.match(
+    handoff,
+    /const shown = await showCompanionLauncherProcess\(started\.pid/,
+    'the Play handoff must show the launcher before doing anything else',
+  )
+  assert.doesNotMatch(handoff, /result\.visible = false/)
+
+  const autoAt = MAIN.indexOf('function beginCompanionAutoPlay(')
+  const autoEnd = MAIN.indexOf('const COMMUNITY_GAME_TIMEOUT_MS', autoAt)
+  assert.ok(autoAt > 0 && autoEnd > autoAt, 'the auto-Play loop was not found')
+  const autoBody = MAIN.slice(autoAt, autoEnd)
+  assert.match(autoBody, /const keepVisible = async \(\) =>/, 'auto-Play must keep the window open')
+  assert.match(autoBody, /ensureCompanionLauncherVisible\(pid/, 'auto-Play must re-show a hidden window')
+  assert.doesNotMatch(
+    autoBody,
+    /hideCompanionLauncher|startCompanionWindowHider/,
+    'auto-Play must never hide the launcher again',
+  )
+
+  const watchAt = MAIN.indexOf('function watchCommunityGameStart(')
+  const watchBody = MAIN.slice(watchAt, watchAt + 4200)
+  assert.doesNotMatch(
+    watchBody,
+    /hideCompanionLauncher|startCompanionWindowHider/,
+    'Fortnite starting must not hide the launcher that started it',
+  )
+  assert.match(watchBody, /ensureCompanionLauncherVisible\(target/, 'the game watcher must keep it visible')
+
+  const spawnAt = MAIN.indexOf('function spawnExternalLauncher(')
+  const spawnBody = MAIN.slice(spawnAt, openAt)
+  assert.match(
+    spawnBody,
+    /showCompanionLauncherProcess\(earlyPid/,
+    'spawning a launcher must show it at once',
+  )
+  assert.doesNotMatch(spawnBody, /hideCompanionLauncher\(earlyPid\)/, 'spawning must not hide it')
+
+  const downloadAt = MAIN.indexOf('async function startCompanionDownload(')
+  const downloadBody = MAIN.slice(
+    downloadAt,
+    MAIN.indexOf('async function launcherInstall(', downloadAt),
+  )
+  assert.match(
+    downloadBody,
+    /showCompanionLauncherProcess\(/,
+    'a launcher download must show its own window',
+  )
+  assert.doesNotMatch(
+    downloadBody,
+    /startCompanionWindowHider\(id, child\.pid\)/,
+    'a launcher download must not leave the launcher hidden',
+  )
+
+  assert.match(
+    APP,
+    /const handleHubOpen = useCallback[\s\S]{0,1400}?signInOnly: true/,
+    'every launcher card must use the visible Start handoff',
+  )
+  assert.match(APP, /setView\('launchers'\)/, 'a finished install must land on All Launchers')
+  assert.ok(
+    (APP.match(/setView\('launchers'\)/g) || []).length >= 4,
+    'hub installs, community imports, runtime installs and community installs must all land on All Launchers',
+  )
+  assert.match(
+    downloadBody,
+    /visible: started\.visible !== false/,
+    'a launcher download must report whether its real window was shown',
+  )
+  assert.match(
+    read('src/components/LauncherCard.tsx'),
+    /const canOpen = launcher\.installed/,
+    'an installed launcher must expose its green Start button',
+  )
+
+  const surfaces = [
+    'src/components/HubHome.tsx',
+    'src/components/HubLaunchersView.tsx',
+    'src/components/HubLibraryView.tsx',
+    'src/components/HubCommunityView.tsx',
+    'src/components/HubDownloadsView.tsx',
+  ]
+  for (const surface of surfaces) {
+    assert.match(read(surface), /onOpen/, `${surface} must route its Start button to the shared open handler`)
+  }
+}
+
 async function run() {
   try {
     testCommunityLauncherUnlock()
@@ -3886,14 +4937,20 @@ async function run() {
     testEraHeadlessLibrarySeed()
     testCompanionPlayWiring()
     testLauncherSignInReveal()
+    testEveryLauncherOpensAndStaysOpen()
     await testSeasonRotationGuard()
   await testDiscordOnlyNeverCountsOnline()
   testOnlineBadgeColors()
+  testEveryLauncherCardShowsLivePlayerCount()
+  testAllLaunchersAndOnlineLaunchersTabs()
+  testProviderLiveCountAdapter()
+  await testDiscordPresenceRetry()
+  await testMissingDiscordInviteIsNotHammered()
       testAutoFixWiring()
     testRebootAutoLaunch()
     await testResilientLauncherDownloads()
   console.log(
-    'season regressions passed: launcher lifecycle (start-before-game, alive for the session, survives bootstrapper exit and single missed polls, close only after the client really exits/Stop), fully hidden companion launchers (off-screen SW_HIDE windows, Flutter message clicks, zero cursor/foreground input), a complete local-server ban (no lawinserver executable or local-server prompt in runtime code, Reboot removed from every season route and every launch entry point), no Reboot-only season presented as online, 12.41 Stellar/EZFN, 14.60 Retrac, Discord gates, unavailable seasons, per-provider isolation, hub routing (launcher-backed seasons unlock Download/Start, no season routes through a local profile, real launcher auto-installs on selection, launcher downloads retry), the session stability layer (pre-launch helper cleanup, launch-time token rotation with a one-shot 401 retry, in-game heartbeat, and WebSocket close-code logging), the Auto-Fix tab (scan/repair IPC, runtime and DLL staging, launcher repair, pre-launch health check, no local route), and online badge colors (LAUNCHER green on the hero, sidebar and dropdown pills; ONLINE UNAVAILABLE red)',
+    'season regressions passed: launcher lifecycle (start-before-game, alive for the session, survives bootstrapper exit and single missed polls, close only after the client really exits/Stop), every launcher opens visibly on the same click and stays open after Play (Flutter message clicks, zero cursor/foreground input), a complete local-server ban (no lawinserver executable or local-server prompt in runtime code, Reboot removed from every season route and every launch entry point), no Reboot-only season presented as online, 12.41 Stellar/EZFN, 14.60 Retrac, Discord gates, unavailable seasons, per-provider isolation, hub routing (launcher-backed seasons unlock Download/Start, no season routes through a local profile, real launcher auto-installs on selection, launcher downloads retry), the session stability layer (pre-launch helper cleanup, launch-time token rotation with a one-shot 401 retry, in-game heartbeat, and WebSocket close-code logging), the Auto-Fix tab (scan/repair IPC, runtime and DLL staging, launcher repair, pre-launch health check, no local route), and online badge colors (LAUNCHER green on the hero, sidebar and dropdown pills; ONLINE UNAVAILABLE red)',
   )
 } catch (error) {
   console.error(error)

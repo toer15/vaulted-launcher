@@ -79,10 +79,50 @@ function findExecutable(root) {
   )
 }
 
+/** strips the standard "...\\FortniteGame\\Binaries\\Win64\\exe" tail to get the build root */
+function folderForExecutable(executable) {
+  const match = String(executable).match(
+    /^(.*?)[\\/]FortniteGame[\\/]Binaries[\\/]Win64[\\/][^\\/]+$/i,
+  )
+  return match ? match[1] : path.dirname(executable)
+}
+
+/**
+ * Verify a folder for Add Build / Settings. Success returns the canonical build
+ * root and the exact client executable; failure is a real reason, never a
+ * guessed path. Both the native picker and typed paths use this one check.
+ */
+function resolveBuildFolder(folder) {
+  if (typeof folder !== 'string' || !folder.trim() || folder.length > 4096) {
+    return { ok: false, error: 'No build folder was supplied.' }
+  }
+  const cleaned = path.resolve(folder.trim().replace(/^["']|["']$/g, ''))
+  let stat
+  try {
+    stat = fs.statSync(cleaned)
+  } catch {
+    return { ok: false, error: 'That build folder does not exist on this PC.' }
+  }
+  if (!stat.isDirectory()) {
+    return { ok: false, error: 'That path is not a build folder.' }
+  }
+  const executable = findExecutable(cleaned)
+  if (!executable) {
+    return {
+      ok: false,
+      error:
+        'FortniteClient-Win64-Shipping.exe was not found in that folder. Pick the build root or its FortniteGame\\Binaries\\Win64 folder.',
+    }
+  }
+  return { ok: true, folder: folderForExecutable(executable), executable }
+}
+
 module.exports = {
   CLIENT_EXE,
   isClientExecutableName,
   findClientExecutable,
   findPrimaryExecutable,
   findExecutable,
+  folderForExecutable,
+  resolveBuildFolder,
 }

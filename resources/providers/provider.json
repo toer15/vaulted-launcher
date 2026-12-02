@@ -313,7 +313,7 @@
       },
       "global": true,
       "banned": true,
-      "bannedReason": "Project Echo's official installer is a WinRAR SFX that runs a malicious batch script (Defender exclusions, downloaded payload, SYSTEM scheduled task). VAULTED quarantines it and does not offer Echo as a launch route.",
+      "bannedReason": "Project Echo's official installer is a WinRAR SFX that runs a malicious batch script (Defender exclusions, downloaded payload, SYSTEM scheduled task). A Malwarebytes forum report from October 2026 also documents a persistent hidden miner connecting to prl-us.kryptex.network after installation. VAULTED quarantines it and does not offer Echo as a launch route.",
       "seasons": [],
       "statusUrl": "https://echofn.org/",
       "runtime": {
@@ -924,7 +924,7 @@
       "name": "Project Reboot",
       "label": "Reboot",
       "banned": true,
-      "bannedReason": "Reboot only offers a private local backend on 127.0.0.1. No launch is allowed.",
+      "bannedReason": "Project Reboot runs its own backend and server browser outside VAULTED. VAULTED links its community but does not launch it.",
       "mode": "external",
       "launchKind": "official",
       "backendUrl": "https://rebootfn.org/",
@@ -988,6 +988,11 @@
       "backendUrl": "https://projectneofn.dev/",
       "website": "https://projectneofn.dev/",
       "launchUrl": "https://projectneofn.dev/",
+      "population": {
+        "kind": "discord",
+        "invite": "neofn",
+        "label": "Neo Discord"
+      },
       "auth": "none",
       "external": true,
       "global": true,
@@ -1122,7 +1127,7 @@
       "seasons": [
         "ch1-s2"
       ],
-      "statusUrl": "https://ogfn.org/",
+      "statusUrl": "https://ogfn.org/api/servers",
       "runtime": {
         "kind": "exe",
         "label": "Hestia Launcher",

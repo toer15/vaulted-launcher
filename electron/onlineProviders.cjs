@@ -20,16 +20,17 @@ const crypto = require('node:crypto')
 const BUNDLED_MANIFEST = require('../src/assets/builds.json')
 const SAFE_PROVIDER_ID = /^[a-z0-9][a-z0-9-]*$/i
 /**
- * Reboot Launcher always starts an embedded private local backend on
- * 127.0.0.1. It is never a public online route, so it is excluded from the UI
- * catalog and every launch entry point rejects it.
+ * Project Reboot runs its own launcher, local backend and player-hosted server
+ * browser outside VAULTED. VAULTED links its community but never starts that
+ * backend or launches the project, so it is excluded from season routes and
+ * every launch entry point rejects it.
  */
 // Reboot and Echo are banned for local/malicious installers. Legacy joined them
 // on 2026-11-23: Windows Defender flags its official installer as
 // Trojan:Win32/Suschil!rfn, so it must never be offered as a route again.
 const BANNED_PROVIDER_IDS = new Set(['reboot-official', 'reboot', 'echo', 'legacy-official'])
 const BANNED_PROVIDER_REASON =
-  'Reboot Launcher only offers a private local backend, not public matchmaking. VAULTED will not launch it.'
+  'Project Reboot runs its own backend and server browser outside VAULTED. VAULTED links its community but does not launch it.'
 
 function isBannedProvider(id) {
   return typeof id === 'string' && BANNED_PROVIDER_IDS.has(id.trim().toLowerCase())

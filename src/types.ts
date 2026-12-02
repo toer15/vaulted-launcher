@@ -77,6 +77,10 @@ export interface ProviderLiveStatus {
   communityPlayers?: number
   populationSource?: 'provider' | 'discord' | 'directory'
   populationLabel?: string
+  /** True when the provider publishes a community presence source to sample. */
+  populationExpected?: boolean
+  /** True when the community invite/API is known to be gone, not merely slow. */
+  populationMissing?: boolean
   /** Reachable backend count; never fabricated from a homepage response. */
   servers: number
   /** True only when the response reported a positive player or server count. */

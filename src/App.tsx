@@ -58,6 +58,7 @@ import {
   deleteLauncherLibraryBuild,
   adoptProviderLauncher,
   detectProviderLauncher,
+  fetchCommunityLauncherStatus,
   fetchProviderRuntimeStatus,
   getBuildSize,
   hasNativeBridge,
@@ -68,12 +69,12 @@ import {
   launchOnlineProvider,
   openBuildFolder,
   pauseDownload,
-  pickBuildFolder,
   pickCommunityLauncherFile,
   pickExistingBuildFolder,
   pickInstallDir,
   recordLauncherAccount,
   removeProviderLauncher,
+  resolveBuildFolder,
   sameBuildVersion,
   scanInstalledBuilds,
   scanLauncherAccounts,
@@ -122,7 +123,11 @@ import {
 } from './lib/network'
 import { accentForChapter, buildFromPath, executableFor, folderNameOf } from './lib/seasons'
 import { buildSeasonManifest, runtimeProfileFor } from './lib/manifest'
-import { buildLauncherCards, type HubLauncher } from './lib/launcherHub'
+import {
+  buildLauncherCards,
+  launcherHasPeopleOnline,
+  type HubLauncher,
+} from './lib/launcherHub'
 import type { HubView } from './lib/hubView'
 import {
   applyProfilesToBuilds,
@@ -251,11 +256,14 @@ function seasonsForLauncher(
 
 function companionDownloadNote(companion?: CompanionDownloadResult): string {
   if (!companion) return ''
+  if (companion.visible === false) {
+    return `${companion.label} could not open its launcher window. Press Play to try again; if it stays closed, open ${companion.label} from All Launchers.`
+  }
   if (companion.signInRequired) {
     return `${companion.label} needs a one-time sign-in. Press Play to open it, sign in, and it can then download and play this season online.`
   }
   if (companion.started) {
-    return `${companion.label} is opening in the background so it starts its own prepare/download. Press Play if it needs a one-time sign-in.`
+    return `${companion.label} is open and starting its own prepare/download. Press Play if it needs a one-time sign-in.`
   }
   if (!companion.installed) {
     return companion.installSource === 'official'
@@ -558,6 +566,8 @@ export default function App() {
     hasNativeBridge() ? [] : PREVIEW_PROVIDERS,
   )
   const [providerLiveStatus, setProviderLiveStatus] = useState<Record<string, ProviderLiveStatus>>({})
+  const [providerLiveChecked, setProviderLiveChecked] = useState(false)
+  const [providerLiveError, setProviderLiveError] = useState(false)
   const [communityStatuses, setCommunityStatuses] = useState<CommunityProviderStatus[]>([])
   const [providerBuilds, setProviderBuilds] = useState<Record<string, ProviderBuild[]>>({})
   const [manualServers, setManualServers] = useState<Record<string, ManualServerRecord[]>>(() =>
@@ -804,7 +814,7 @@ export default function App() {
     [launcherCards],
   )
   const launcherProviderKey = launcherProviderIds.join('|')
-  const onlineLauncherCount = launcherCards.filter((launcher) => launcher.status === 'ONLINE').length
+  const onlineLauncherCount = launcherCards.filter(launcherHasPeopleOnline).length
   const hubImportGate = useMemo(() => {
     if (!hubImportLauncher) return null
     const provider =
@@ -1702,11 +1712,22 @@ export default function App() {
   }, [])
 
   const refreshProviderLiveStatus = useCallback(async () => {
-    if (!window.arc?.providerLiveStatus) return
+    if (!window.arc?.providerLiveStatus) {
+      // Browser previews have no live-status bridge. Do not leave the online
+      // tab checking forever; say the status is unavailable.
+      setProviderLiveChecked(true)
+      setProviderLiveError(true)
+      return
+    }
     try {
       setProviderLiveStatus(await fetchProviderLiveStatuses())
+      setProviderLiveChecked(true)
+      setProviderLiveError(false)
     } catch {
-      /* keep the last good backend sample */
+      // Keep the last good backend sample, but never leave the online tab in
+      // an endless "checking" state when the status IPC itself is unavailable.
+      setProviderLiveChecked(true)
+      setProviderLiveError(true)
     }
   }, [])
 
@@ -2416,7 +2437,7 @@ export default function App() {
         title: payload.already ? 'Build already in the launcher' : 'Build added to the launcher',
         description: `VAULTED handed this downloaded build to the community launcher${
           payload.title ? ` (${payload.title})` : ''
-        }. Press Play in it; VAULTED hides it when Fortnite starts.`,
+        }. Press Play in it; the launcher stays open when Fortnite starts.`,
         ttlMs: 12_000,
       })
     })
@@ -2503,15 +2524,19 @@ export default function App() {
           installed: true,
         },
       }))
+      // The launcher is installed now. Put the player on All Launchers, where
+      // its green Start button is waiting, instead of leaving them in a season
+      // setup modal after the download finishes.
+      setView('launchers')
       pushToast({
         tone: 'success',
         title: `${result.label} ${result.version} installed`,
         description:
           activeBuild && !activeBuild.placeholder
-            ? 'The official launcher is ready — Play Season is now unlocked.'
+            ? 'The official launcher is installed — open it from All Launchers, then Play Season.'
             : result.dlls && result.dlls.length > 0
-              ? `Required DLLs (${result.dlls.join(', ')}) are staged — Install Season is now unlocked.`
-              : 'The official launcher is ready — Install Season is now unlocked.',
+              ? `Required DLLs (${result.dlls.join(', ')}) are staged — open it from All Launchers.`
+              : 'The official launcher is installed — open it from All Launchers.',
       })
     } catch (error) {
       const message = error instanceof Error ? error.message : 'The runtime install failed.'
@@ -2590,6 +2615,7 @@ export default function App() {
 
   const saveProfilesState = useCallback(
     async (next: ProfilesFile) => {
+      const previous = profilesRef.current
       profilesRef.current = next
       setProfiles(next)
       try {
@@ -2598,6 +2624,13 @@ export default function App() {
         setProfiles(saved)
         return saved
       } catch (error) {
+        // Do not leave the UI showing a root/install that was never written.
+        // Skip the rollback if a newer write already replaced this one; that
+        // write owns the current state.
+        if (profilesRef.current === next) {
+          profilesRef.current = previous
+          setProfiles(previous)
+        }
         const message = error instanceof Error ? error.message : 'Could not save profiles.json.'
         pushToast({ tone: 'error', title: 'Could not save build profiles', description: message })
         throw error
@@ -2612,30 +2645,40 @@ export default function App() {
       folder = build.path,
       launcherProviderId?: string,
       clearLauncher = false,
-    ) => {
-      if (!folder) return
-      void saveProfilesState(
+    ): Promise<boolean> => {
+      if (!folder) return Promise.resolve(false)
+      return saveProfilesState(
         withInstalledBuild(profilesRef.current, build, folder, {
           launcherProviderId,
           clearLauncher,
         }),
-      ).catch(() => {})
+      )
+        .then(() => true)
+        .catch(() => false)
     },
     [saveProfilesState],
   )
 
   const forgetBuildProfile = useCallback(
-    (build: Build) => {
+    async (build: Build): Promise<boolean> => {
       const next = withoutBuildProfile(profilesRef.current, build)
-      if (next === profilesRef.current) return
-      void saveProfilesState(next).catch(() => {})
+      if (next === profilesRef.current) return true
+      try {
+        await saveProfilesState(next)
+        return true
+      } catch {
+        // saveProfilesState already reported the write failure.
+        return false
+      }
     },
     [saveProfilesState],
   )
 
   /** Merges scan results into profiles.json and the 43 season cards at once. */
   const applyDetectedFolders = useCallback(
-    (entries: Array<string | LauncherLibraryBuild>): DetectedBuild[] => {
+    async (
+      entries: Array<string | LauncherLibraryBuild>,
+    ): Promise<{ detections: DetectedBuild[]; saved: boolean }> => {
       const best = new Map<string, DetectedBuild>()
       for (const entry of entries) {
         const folder = typeof entry === 'string' ? entry : entry?.folder
@@ -2667,11 +2710,19 @@ export default function App() {
           best.set(match.key, detection)
         }
       }
-      if (best.size === 0) return []
+      if (best.size === 0) return { detections: [], saved: true }
 
       const detections = [...best.values()]
       const nextProfiles = withDetectedBuilds(profilesRef.current, detections)
-      void saveProfilesState(nextProfiles).catch(() => {})
+      // A scan is only "saved to profiles.json" after the write actually
+      // returns. The UI must not claim persistence for a rejected save.
+      let saved = false
+      try {
+        await saveProfilesState(nextProfiles)
+        saved = true
+      } catch {
+        saved = false
+      }
 
       const byKey = new Map(detections.map((detection) => [detection.key, detection]))
       let changed = false
@@ -2728,7 +2779,7 @@ export default function App() {
         return changedInstalled ? next : prev
       })
 
-      return detections
+      return { detections, saved }
     },
     [saveProfilesState, seasonManifest],
   )
@@ -2744,7 +2795,7 @@ export default function App() {
     const syncLauncherLibraries = () => {
       void scanLauncherLibraryBuilds().then((launcherBuilds) => {
         if (cancelled || launcherBuilds.length === 0) return
-        applyDetectedFolders(launcherBuilds)
+        void applyDetectedFolders(launcherBuilds).catch(() => {})
       })
     }
     syncLauncherLibraries()
@@ -2768,7 +2819,7 @@ export default function App() {
             description: 'Run "npm run app".',
           })
         }
-        return 0
+        return { count: 0, saved: false }
       }
 
       setScanning(true)
@@ -2788,7 +2839,7 @@ export default function App() {
               ),
             )
         const folders = await scanInstalledBuilds(roots)
-        const detections = applyDetectedFolders(folders)
+        const { detections, saved } = await applyDetectedFolders(folders)
 
         if (!options.quiet) {
           if (detections.length === 0) {
@@ -2799,15 +2850,17 @@ export default function App() {
                 ? `No season build folders matched inside ${override}.`
                 : 'Checked the builds root, the 43 manifest install folders, and the usual Downloads/Fortnite folders.',
             })
-          } else {
+          } else if (saved) {
             pushToast({
               tone: 'success',
               title: 'Existing builds are ready',
               description: `${detections.length} season${detections.length === 1 ? '' : 's'} detected and saved to profiles.json.`,
             })
           }
+          // A failed profiles write already produced its own error toast. The
+          // builds are still usable for this session, so no success is claimed.
         }
-        return detections.length
+        return { count: detections.length, saved }
       } finally {
         setScanning(false)
       }
@@ -2904,8 +2957,47 @@ export default function App() {
   }, [])
 
   const handleAdd = useCallback(
-    (path: string) => {
-      const duplicate = builds.find((build) => build.path.toLowerCase() === path.toLowerCase())
+    async (rawPath: string) => {
+      if (!native) {
+        pushToast({
+          tone: 'error',
+          title: 'Adding builds needs the desktop app',
+          description: 'Run "npm run app" so VAULTED can verify the real Fortnite client.',
+        })
+        return
+      }
+      const typed = rawPath.trim().replace(/^["']|["']$/g, '')
+      if (!typed) {
+        pushToast({
+          tone: 'error',
+          title: 'No build folder was given',
+          description: 'Choose the folder that contains FortniteClient-Win64-Shipping.exe.',
+        })
+        return
+      }
+
+      // The desktop app verifies the real client before anything is added. A
+      // typed path that does not exist, or points at a folder without the
+      // client, is an error; it must never show up as an installed build.
+      let folder = typed
+      let executable = ''
+      if (native) {
+        const resolved = await resolveBuildFolder(typed)
+        if (!resolved.ok) {
+          pushToast({
+            tone: 'error',
+            title: 'No Fortnite client in that folder',
+            description: resolved.error,
+          })
+          return
+        }
+        folder = resolved.folder
+        executable = resolved.executable
+      }
+
+      const duplicate = buildsRef.current.find(
+        (build) => build.path && build.path.toLowerCase() === folder.toLowerCase(),
+      )
       if (duplicate) {
         setActiveId(duplicate.id)
         pushToast({
@@ -2916,7 +3008,8 @@ export default function App() {
         return
       }
 
-      const build = buildFromPath(path, uid())
+      const parsed = buildFromPath(folder, uid())
+      const build: Build = executable ? { ...parsed, executable } : parsed
 
       if (!build.season.known) {
         pushToast({
@@ -2928,24 +3021,24 @@ export default function App() {
       }
 
       // a season already listed in the library: link the folder to that slot
-      const slot = build.season.known
-        ? builds.find(
-            (item) =>
-              item.placeholder &&
-              item.season.known &&
-              item.season.chapter === build.season.chapter &&
-              item.season.season === build.season.season,
-          )
-        : undefined
+      const slot = buildsRef.current.find(
+        (item) =>
+          item.placeholder &&
+          item.season.known &&
+          item.season.chapter === build.season.chapter &&
+          item.season.season === build.season.season,
+      )
 
       if (slot) {
         const linked = { ...build, id: slot.id, addedAt: slot.addedAt }
+        const saved = await rememberInstalledBuild(linked, folder)
+        // Do not make the card look installed until the write actually landed;
+        // saveProfilesState already reported the write error.
+        if (!saved) return
         setBuilds((prev) =>
-          prev.map((item) =>
-            item.id === slot.id ? linked : item,
-          ),
+          prev.map((item) => (item.id === slot.id ? linked : item)),
         )
-        rememberInstalledBuild(linked, path)
+        setInstalled((prev) => ({ ...prev, [slot.id]: true }))
         setActiveId(slot.id)
         setPhase('idle')
         pushToast({
@@ -2956,8 +3049,11 @@ export default function App() {
         return
       }
 
+      const saved = await rememberInstalledBuild(build, folder)
+      // saveProfilesState already reported the write error.
+      if (!saved) return
       setBuilds((prev) => sortBuilds([...prev, build]))
-      rememberInstalledBuild(build, path)
+      setInstalled((prev) => ({ ...prev, [build.id]: true }))
       setActiveId(build.id)
       setPhase('idle')
       pushToast({
@@ -2968,7 +3064,7 @@ export default function App() {
           : `v${build.version} — no chapter mapping yet`,
       })
     },
-    [builds, pushToast, rememberInstalledBuild],
+    [native, pushToast, rememberInstalledBuild],
   )
 
   // The only manual step left: point a card at a build already on disk.
@@ -3032,6 +3128,10 @@ export default function App() {
         version: detected?.version || parsed.version || base.version,
       }
 
+      const saved = await rememberInstalledBuild(linked, folder)
+      // The folder is a real install, but the success claim includes linking it
+      // to this card. That link only persists after profiles.json is written.
+      if (!saved) return
       if (match) {
         setBuilds((prev) =>
           prev.map((item) =>
@@ -3043,7 +3143,6 @@ export default function App() {
       }
       setInstalled((prev) => ({ ...prev, [linked.id]: true }))
       requestedDiskSizes.current.delete(folder)
-      rememberInstalledBuild(linked, folder)
       setActiveId(linked.id)
       setPhase('idle')
       pushToast({
@@ -3131,7 +3230,6 @@ export default function App() {
           buildId: options.buildId,
           validateProvider: options.validateProvider,
         })
-        setInstalled((prev) => ({ ...prev, [build.id]: Boolean(result.executable) }))
 
         if (result.executable) {
           const executable = result.executable
@@ -3155,18 +3253,17 @@ export default function App() {
             placeholder: false,
             launcherProviderId: launcherProviderId || undefined,
           }
-          setBuilds((prev) =>
-            prev.map((item) =>
-              item.id === build.id ? { ...downloaded, addedAt: item.addedAt } : item,
-            ),
-          )
-          rememberInstalledBuild(
+          const saved = await rememberInstalledBuild(
             downloaded,
             result.folder,
             launcherProviderId,
             clearHistoricalLauncher,
           )
           const companionNote = companionDownloadNote(result.companion)
+          if (!saved) {
+            setLaunchStage(null)
+            return
+          }
           if (result.runtimeInstalled && options.providerId) {
             setRuntimeStatuses((prev) => ({
               ...prev,
@@ -3178,6 +3275,13 @@ export default function App() {
               },
             }))
           }
+          setBuilds((prev) =>
+            prev.map((item) =>
+              item.id === build.id ? { ...downloaded, addedAt: item.addedAt } : item,
+            ),
+          )
+          setInstalled((prev) => ({ ...prev, [build.id]: true }))
+          requestedDiskSizes.current.delete(result.folder)
           if (options.launchAfter && !result.runtimeError) {
             pendingProviderLaunchRef.current = {
               build: downloaded,
@@ -3216,6 +3320,7 @@ export default function App() {
             }
           }
         } else {
+          setInstalled((prev) => ({ ...prev, [build.id]: false }))
           pushToast({
             tone: 'info',
             title: 'Download finished — files kept',
@@ -3332,6 +3437,11 @@ export default function App() {
           version: result.buildVersion || build.version,
           placeholder: false,
         }
+        const saved = await rememberInstalledBuild(synced, result.folder)
+        if (!saved) {
+          if (!options.quiet) setLaunchStage(null)
+          return null
+        }
         setBuilds((prev) =>
           prev.map((item) =>
             item.id === build.id ? { ...synced, addedAt: item.addedAt } : item,
@@ -3341,14 +3451,16 @@ export default function App() {
         requestedDiskSizes.current.delete(result.folder)
         setDiskSizes((prev) => ({ ...prev, [result.folder]: result.totalBytes }))
         setActiveId(build.id)
-        rememberInstalledBuild(synced, result.folder)
         if (!options.quiet) {
           pushToast({
             tone: 'success',
             title: result.buildVersion
               ? `Updated to the live ${result.buildVersion} build`
               : 'Live build updated',
-            description: [`${build.season.label} is up to date — launching…`, companionDownloadNote(result.companion)]
+            description: [
+              `${build.season.label} is up to date — ${options.launchAfter ? 'launching…' : 'ready to play.'}`,
+              companionDownloadNote(result.companion),
+            ]
               .filter(Boolean)
               .join(' '),
           })
@@ -3497,6 +3609,11 @@ export default function App() {
             // folder, not whichever provider is merely first for the season.
             launcherProviderId: providerId,
           }
+          const saved = await rememberInstalledBuild(downloaded, result.folder, providerId)
+          if (!saved) {
+            setLaunchStage(null)
+            return
+          }
           setBuilds((prev) =>
             prev.map((item) =>
               item.id === build.id ? { ...downloaded, addedAt: item.addedAt } : item,
@@ -3505,7 +3622,6 @@ export default function App() {
           setInstalled((prev) => ({ ...prev, [build.id]: true }))
           requestedDiskSizes.current.delete(result.folder)
           setActiveId(build.id)
-          rememberInstalledBuild(downloaded, result.folder, providerId)
           pushToast({
             tone: 'success',
             title: 'Launcher download complete',
@@ -3776,13 +3892,16 @@ export default function App() {
         )
       }
       setLauncherDetections((prev) => ({ ...prev, [provider.id]: detected }))
+      // Same destination as an official install: the downloaded launcher must
+      // be visible on All Launchers, ready for its green Start button.
+      setView('launchers')
       pushToast({
         tone: 'success',
         title: `${launcherRuntimeProvider?.label || provider.label || 'Launcher'} installed`,
         description:
           !build.placeholder
-            ? 'Step 3 — Play Season next.'
-            : `Step 2 — install ${build.season.label} next.`,
+            ? 'Open it from All Launchers, then Play Season.'
+            : `Open it from All Launchers, then install ${build.season.label}.`,
       })
     } catch (error) {
       const message =
@@ -3877,6 +3996,19 @@ export default function App() {
               : `${launcher.name} installed but its launcher could not be found.`,
           )
         }
+        // The installer result already means main found the executable. Confirm
+        // it through the same detector the cards use before publishing any
+        // installed/success state, so a failed verification can never look like
+        // a finished install.
+        const detection = await detectProviderLauncher(providerId).catch(() => null)
+        const runtimeStatus = detection?.installed
+          ? null
+          : await fetchProviderRuntimeStatus(providerId).catch(() => null)
+        if (!detection?.installed && runtimeStatus?.installed !== true) {
+          throw new Error(
+            `${launcher.name} was installed, but VAULTED could not verify its launcher executable. Open it once, then press Install again.`,
+          )
+        }
         setRuntimeStatuses((prev) => ({
           ...prev,
           [providerId]: {
@@ -3886,7 +4018,6 @@ export default function App() {
             installed: true,
           },
         }))
-        const detection = await detectProviderLauncher(providerId).catch(() => null)
         setLauncherDetections((prev) => ({
           ...prev,
           [providerId]: detection ?? {
@@ -3900,10 +4031,14 @@ export default function App() {
           delete next[providerId]
           return next
         })
+        // The launcher is now installed. Put the player on All Launchers so
+        // the card is visibly there with its green Start Launcher button,
+        // instead of leaving them on Downloads after the install finishes.
+        setView('launchers')
         pushToast({
           tone: 'success',
           title: `${launcher.name} installed`,
-          description: 'Verified, scanned, and ready to open from your library.',
+          description: 'Verified, scanned, and ready to open from All Launchers.',
         })
       } catch (error) {
         const message =
@@ -3956,6 +4091,11 @@ export default function App() {
         if (!result?.opened) {
           throw new Error(result?.error || `${launcher.name} could not be opened.`)
         }
+        if (result.visible === false) {
+          throw new Error(
+            result.error || `${launcher.name} is running but its window could not be shown.`,
+          )
+        }
         setHubRunningProviders((prev) =>
           updateProviderSet(
             prev,
@@ -4000,13 +4140,15 @@ export default function App() {
       try {
         for (const providerId of providerIds) {
           try {
-            if (await stopProviderLauncher(providerId)) stopped = true
+            const result = await stopProviderLauncher(providerId)
+            if (result.stopped) stopped = true
+            else if (result.survivors > 0) failures += 1
           } catch {
             failures += 1
           }
         }
-        if (!stopped && failures > 0) {
-          throw new Error('The launcher process could not be closed.')
+        if (failures > 0) {
+          throw new Error('The launcher process is still running and could not be closed.')
         }
         setHubRunningProviders((prev) => updateProviderSet(prev, providerIds, false))
         pushToast({
@@ -4058,11 +4200,26 @@ export default function App() {
 
   const handleHubImported = useCallback(
     async (providerId: string) => {
-      const detection = await detectProviderLauncher(providerId).catch(() => null)
       const label =
         hubImportLauncher?.name ||
         providerCatalog.find((entry) => entry.id === providerId)?.label ||
         'Community launcher'
+      const detection = await detectProviderLauncher(providerId).catch(() => null)
+      // The importer verified the file, but the card must read the same
+      // installed record the Start button will use. Never invent an installed
+      // record when both checks disagree.
+      const status = detection?.installed
+        ? null
+        : await fetchCommunityLauncherStatus(providerId)
+      if (!detection?.installed && status?.installed !== true) {
+        pushToast({
+          tone: 'error',
+          title: `${label} could not be verified`,
+          description:
+            'The file was scanned, but its launcher executable was not recorded. Select the launcher again.',
+        })
+        return
+      }
       setLauncherDetections((prev) => ({
         ...prev,
         [providerId]: detection ?? {
@@ -4071,8 +4228,16 @@ export default function App() {
           installed: true,
         },
       }))
+      // A community launcher imported from Downloads must land on the same
+      // All Launchers surface as an official install, with Start ready.
+      setView('launchers')
+      pushToast({
+        tone: 'success',
+        title: `${label} added`,
+        description: 'Verified and ready to open from All Launchers.',
+      })
     },
-    [hubImportLauncher, providerCatalog],
+    [hubImportLauncher, providerCatalog, pushToast],
   )
 
   const handleHubDiscord = useCallback(
@@ -4207,7 +4372,11 @@ export default function App() {
     } catch {
       /* fall back to the last known live sample */
     }
-    if (liveStatuses) setProviderLiveStatus(liveStatuses)
+    if (liveStatuses) {
+      setProviderLiveStatus(liveStatuses)
+      setProviderLiveChecked(true)
+      setProviderLiveError(false)
+    }
 
     const provider =
       installProviderForBuild(build) ??
@@ -4382,6 +4551,9 @@ export default function App() {
       })
       if (!result?.opened) {
         throw new Error(result?.error || `${prompt.label} could not be opened.`)
+      }
+      if (result.visible === false) {
+        throw new Error(result.error || `${prompt.label} is running but its window could not be shown.`)
       }
       setLauncherSignInOpened(true)
     } catch (error) {
@@ -4618,7 +4790,11 @@ export default function App() {
     } catch {
       /* fall back to the last known live sample */
     }
-    if (liveStatuses) setProviderLiveStatus(liveStatuses)
+    if (liveStatuses) {
+      setProviderLiveStatus(liveStatuses)
+      setProviderLiveChecked(true)
+      setProviderLiveError(false)
+    }
     const provider =
       installProviderForBuild(build) ??
       activeCompanionProvider ??
@@ -4740,6 +4916,9 @@ export default function App() {
             : undefined
         const result = await window.arc?.openProviderLauncher?.('retrac-official', launchOptions)
         if (!result?.opened) throw new Error(result?.error || 'Retrac could not be opened.')
+        if (result.visible === false) {
+          throw new Error(result.error || 'Retrac is running but its launcher window could not be shown.')
+        }
         if (result.gameStarted === true) {
           setRunningId(build.id)
           setHostedLobby(null)
@@ -4897,8 +5076,8 @@ export default function App() {
         // with its own direct launch — there is no launcher to hand off to.
         if (provider.directLaunch === true) {
           // The community launcher the player imported from Discord is what
-          // authenticates this season's hosted session. It runs hidden, so the
-          // only windows on screen stay VAULTED and the game it starts.
+          // authenticates this season's hosted session. It opens with Play and
+          // stays open while the game runs.
           if (!window.arc?.openProviderLauncher) {
             pushToast({
               tone: 'error',
@@ -4916,6 +5095,14 @@ export default function App() {
               companionLaunchPayload(build),
             )
             if (result?.opened) {
+              if (result.visible === false) {
+                const message =
+                  result.error || `${provider.label} is running but its launcher window could not be shown.`
+                setLaunchFailure({ id: build.id, message })
+                setPhase('error')
+                setLaunchStage(null)
+                return false
+              }
               if (result.gameStarted === true) {
                 // The community launcher could not run, so VAULTED started the
                 // exact downloaded client itself. Only Fortnite is on screen.
@@ -4929,7 +5116,7 @@ export default function App() {
                   tone: 'success',
                   title: `${provider.label} is opening ${build.version}`,
                   description:
-                    'VAULTED started this community season directly. Only Fortnite opens — no launcher window appears.',
+                    'VAULTED started this community season directly. Its launcher opens with it and stays open.',
                 })
                 return true
               }
@@ -4951,7 +5138,7 @@ export default function App() {
                     tone: 'info',
                     title: `Starting ${provider.label} & Fortnite`,
                     description:
-                      'VAULTED is selecting this downloaded build and pressing Play. The launcher stays hidden unless it needs a one-time sign-in.',
+                      'VAULTED is opening the launcher, selecting this downloaded build, and pressing its Play. The launcher stays open.',
                   })
                 } else {
                   setLaunchStage(`Sign in to ${provider.label}, then press Play…`)
@@ -5068,6 +5255,19 @@ export default function App() {
             })
             return false
           }
+          if (result.visible === false) {
+            const message =
+              result.error || `${provider.label} is running but its launcher window could not be shown.`
+            setLaunchFailure({ id: build.id, message })
+            setPhase('error')
+            setLaunchStage(null)
+            pushToast({
+              tone: 'error',
+              title: `${provider.label} window could not be shown`,
+              description: message,
+            })
+            return false
+          }
           if (result.gameStarted === true) {
             // A launcher that never started the game no longer leaves the card
             // on Starting: the downloaded client is already opening.
@@ -5081,7 +5281,7 @@ export default function App() {
               tone: 'success',
               title: `${provider.label} is opening ${build.version}`,
               description:
-                'VAULTED started the downloaded season directly. No launcher window appears.',
+                'VAULTED started the downloaded season directly. Its launcher opens with it and stays open.',
             })
             return true
           }
@@ -5614,7 +5814,7 @@ export default function App() {
 
       // A verified ONLINE · DISCORD season is hosted by its community launcher
       // around the clock, not by the managed live-server directory. Hand it
-      // straight to that launcher (hidden, for the whole session) so Start can
+      // straight to that launcher (open, for the whole session) so Start can
       // never fall through to "No live server available". A launcher that is
       // missing is discovered/scanned in main, and the prompt it returns opens
       // Step 2 instead of a fake server error.
@@ -6076,15 +6276,20 @@ export default function App() {
 
   /** A stale profile can be re-pointed at the tree main found on disk. */
   const adoptAutoFixRecovery = useCallback(
-    (
+    async (
       build: Build,
       recovered: { folder: string; executable: string } | null | undefined,
-    ): Build => {
+    ): Promise<Build> => {
       if (!recovered) return build
       const next: Build = { ...build, path: recovered.folder, executable: recovered.executable }
+      // A recovered folder is only linked for the next launch once the profile
+      // write finishes; saveProfilesState reports any write failure itself.
+      const saved = await rememberInstalledBuild(next, recovered.folder)
+      if (!saved) {
+        throw new Error('The recovered build folder could not be saved to profiles.json.')
+      }
       setBuilds((prev) => prev.map((item) => (item.id === build.id ? next : item)))
       setInstalled((prev) => ({ ...prev, [build.id]: true }))
-      rememberInstalledBuild(next, recovered.folder)
       return next
     },
     [rememberInstalledBuild],
@@ -6101,7 +6306,7 @@ export default function App() {
       })
       try {
         const scan = await scanAutoFix(autoFixTargetFor(build), deep)
-        adoptAutoFixRecovery(build, scan.recovered)
+        await adoptAutoFixRecovery(build, scan.recovered)
         patchAutoFixEntry(build.id, {
           status: 'done',
           scan,
@@ -6200,7 +6405,7 @@ export default function App() {
       })
       try {
         const before = await scanAutoFix(autoFixTargetFor(build), true)
-        let current = adoptAutoFixRecovery(build, before.recovered)
+        let current = await adoptAutoFixRecovery(build, before.recovered)
         const found = before.issues.length
         if (before.running) {
           patchAutoFixEntry(build.id, {
@@ -6231,7 +6436,7 @@ export default function App() {
           percent: 66,
         })
         const repair = await repairAutoFix(autoFixTargetFor(current))
-        current = adoptAutoFixRecovery(current, repair.recovered)
+        current = await adoptAutoFixRecovery(current, repair.recovered)
 
         patchAutoFixEntry(build.id, {
           status: 'fixing',
@@ -6239,7 +6444,7 @@ export default function App() {
           percent: 92,
         })
         const after = await scanAutoFix(autoFixTargetFor(current), true)
-        adoptAutoFixRecovery(current, after.recovered)
+        await adoptAutoFixRecovery(current, after.recovered)
         const remaining = after.running ? 0 : after.issues.length
         launchHealthChecked.current.delete(build.id)
         patchAutoFixEntry(build.id, {
@@ -6382,6 +6587,7 @@ export default function App() {
         externalLauncher?.buildId === build.id ? externalLauncher.providerId : undefined
       const launcherPid =
         externalLauncher?.buildId === build.id ? externalLauncher.pid : null
+      const launcherSnapshot = externalLauncher?.buildId === build.id ? externalLauncher : null
 
       // The button flips back to Play before IPC waits on Windows process exit.
       // Clear the ref synchronously so a launcher-exit event from the close is
@@ -6398,12 +6604,27 @@ export default function App() {
 
       try {
         const closed = await closeBuildProcess(build.id, providerId, launcherPid)
+        if (!closed) {
+          // The native close re-scans the game images and only reports success
+          // when none survive. Keep the card on Running when it could not
+          // confirm the exit, so Play cannot start a second client.
+          externalLauncherRef.current = launcherSnapshot
+          setExternalLauncher(launcherSnapshot)
+          setRunningId(build.id)
+        }
         pushToast({
           tone: closed ? 'info' : 'error',
           title: closed ? 'Fortnite stopped' : 'Could not stop Fortnite',
-          description: closed ? build.season.label : 'The process was already gone.',
+          description: closed
+            ? build.season.label
+            : 'Windows did not confirm that every Fortnite process exited. Try Stop again.',
         })
       } catch (error) {
+        // The IPC itself failed, so nothing confirms the game exited. Keep the
+        // card on Running instead of showing a Play button over a live client.
+        externalLauncherRef.current = launcherSnapshot
+        setExternalLauncher(launcherSnapshot)
+        setRunningId(build.id)
         pushToast({
           tone: 'error',
           title: 'Could not stop Fortnite',
@@ -6924,9 +7145,15 @@ export default function App() {
 
   /** Apply the library state after a build is deleted or unlinked. */
   const clearBuildInstall = useCallback(
-    (build: Build) => {
+    async (build: Build, options: { force?: boolean } = {}): Promise<boolean> => {
+      // Persist the removal first. The UI must not claim an uninstall while
+      // profiles.json still lists the build; a failed write is reported by
+      // saveProfilesState and this returns false so callers withhold success.
+      // `force` is only for a folder already deleted from disk: hiding it is
+      // truthful even if the profile record could not be rewritten.
+      const saved = await forgetBuildProfile(build)
+      if (!saved && options.force !== true) return false
       setInstalled((prev) => ({ ...prev, [build.id]: false }))
-      forgetBuildProfile(build)
       requestedDiskSizes.current.delete(build.path)
       setDiskSizes((prev) => {
         if (!build.path || prev[build.path] === undefined) return prev
@@ -6956,6 +7183,7 @@ export default function App() {
         return next
       })
       setLaunchFailure((current) => (current?.id === build.id ? null : current))
+      return saved
     },
     [forgetBuildProfile],
   )
@@ -6985,7 +7213,11 @@ export default function App() {
         }
       }
 
-      clearBuildInstall(build)
+      const saved = await clearBuildInstall(build, { force: managed })
+      // The folder is gone/unlinked, but do not claim the removal is complete
+      // when profiles.json still lists it. An unmanaged unlink leaves the card
+      // intact on a failed write so pressing Remove again can retry the save.
+      if (!saved) return
       pushToast({
         tone: 'success',
         title: managed ? 'Build uninstalled' : 'Removed from VAULTED',
@@ -7056,7 +7288,7 @@ export default function App() {
       try {
         // Stop it first so Windows releases the executable and support files.
         for (const providerId of providerIds) {
-          await stopProviderLauncher(providerId).catch(() => false)
+          await stopProviderLauncher(providerId).catch(() => ({ stopped: false, survivors: 0 }))
         }
         setHubRunningProviders((prev) => updateProviderSet(prev, providerIds, false))
         const removal = await removeProviderLauncher({ providerIds })
@@ -7074,6 +7306,7 @@ export default function App() {
 
         const failedSeasons: string[] = []
         const failureReasons: string[] = []
+        const profileFailures: string[] = []
         let deletedSeasons = 0
         let unlinkedSeasons = 0
         for (const build of managedSeasons) {
@@ -7088,7 +7321,9 @@ export default function App() {
               )
               continue
             }
-            clearBuildInstall(build)
+            if (!(await clearBuildInstall(build, { force: true }))) {
+              profileFailures.push(build.season.label)
+            }
             deletedSeasons += 1
           } catch (error) {
             failedSeasons.push(build.season.label)
@@ -7108,7 +7343,9 @@ export default function App() {
               failureReasons.push(result.reason || 'The launcher library season could not be removed.')
               continue
             }
-            clearBuildInstall(build)
+            if (!(await clearBuildInstall(build, { force: true }))) {
+              profileFailures.push(build.season.label)
+            }
             // A player-linked junction is removed from the launcher library
             // while its target folder stays on disk. Report that truthfully.
             if (result.keptTarget) unlinkedSeasons += 1
@@ -7121,15 +7358,27 @@ export default function App() {
           }
         }
         for (const build of customSeasons) {
-          clearBuildInstall(build)
+          if (!(await clearBuildInstall(build))) profileFailures.push(build.season.label)
           unlinkedSeasons += 1
         }
 
-        if (failedSeasons.length > 0) {
+        if (failedSeasons.length > 0 || profileFailures.length > 0) {
+          const reasons = [...failureReasons]
+          if (profileFailures.length > 0) {
+            reasons.push(
+              `profiles.json could not save the removal of ${profileFailures.join(', ')}.`,
+            )
+          }
           pushToast({
             tone: 'error',
-            title: 'Launcher files removed, seasons stayed',
-            description: `Could not remove ${failedSeasons.join(', ')}. ${failureReasons[0] || 'Close the game client and try again.'} The launcher card stays so you can press Delete Launcher again.`,
+            title:
+              failedSeasons.length > 0
+                ? 'Launcher files removed, seasons stayed'
+                : 'Launcher removed, profile not saved',
+            description:
+              failedSeasons.length > 0
+                ? `Could not remove ${failedSeasons.join(', ')}. ${reasons[0] || 'Close the game client and try again.'} The launcher card stays so you can press Delete Launcher again.`
+                : `${reasons[0] || 'profiles.json could not be written.'} Those season records may reappear after a restart; press Delete Launcher again to retry.`,
           })
           return
         }
@@ -7230,19 +7479,40 @@ export default function App() {
     if (!build) return
 
     try {
-      const folder = await pickBuildFolder()
-      if (!folder) return
+      // Use the verified picker, not the bare folder chooser: a folder is only
+      // a build location when it actually contains the Fortnite client.
+      const picked = await pickExistingBuildFolder()
+      if (!picked) return
+      if (!picked.ok) {
+        pushToast({
+          tone: 'error',
+          title: 'No Fortnite client in that folder',
+          description: picked.error,
+        })
+        return
+      }
 
-      const next = buildFromPath(folder, build.id)
+      const parsed = buildFromPath(picked.folder, build.id)
+      const next: Build = {
+        ...build,
+        ...parsed,
+        path: picked.folder,
+        executable: picked.executable,
+        placeholder: false,
+        addedAt: build.addedAt,
+      }
+      const saved = await rememberInstalledBuild(next, picked.folder)
+      if (!saved) return
       setBuilds((prev) =>
-        prev.map((item) => (item.id === build.id ? { ...next, addedAt: item.addedAt } : item)),
+        prev.map((item) => (item.id === build.id ? next : item)),
       )
-      rememberInstalledBuild(next, folder)
+      setInstalled((prev) => ({ ...prev, [build.id]: true }))
+      requestedDiskSizes.current.delete(picked.folder)
       setPhase('idle')
       pushToast({
         tone: 'success',
         title: 'Location updated',
-        description: next.season.known ? `${next.season.label} · v${next.version}` : folder,
+        description: next.season.known ? `${next.season.label} · v${next.version}` : picked.folder,
       })
     } catch (error) {
       pushToast({
@@ -7264,13 +7534,15 @@ export default function App() {
       if (scannedRoot.current === key) return
       scannedRoot.current = key
       void scanExistingBuilds({ quiet: true, rootOverride: root })
-        .then((count) => {
+        .then(({ count, saved }) => {
           pushToast({
-            tone: count > 0 ? 'success' : 'info',
+            tone: count > 0 && saved ? 'success' : 'info',
             title: count > 0 ? 'Builds folder scanned' : 'Builds folder saved',
             description:
               count > 0
-                ? `${count} season${count === 1 ? '' : 's'} matched and ready to play.`
+                ? saved
+                  ? `${count} season${count === 1 ? '' : 's'} matched and ready to play.`
+                  : `${count} season${count === 1 ? '' : 's'} found, but profiles.json could not be saved.`
                 : 'No season folders matched yet — add version-named folders and scan again.',
           })
         })
@@ -7285,8 +7557,8 @@ export default function App() {
 
     // Do not cancel this result in StrictMode's development cleanup: the
     // cleanup would otherwise discard the only automatic scan on startup.
-    void scanExistingBuilds({ quiet: true }).then((count) => {
-      if (count === 0) return
+    void scanExistingBuilds({ quiet: true }).then(({ count, saved }) => {
+      if (count === 0 || !saved) return
       pushToast({
         tone: 'success',
         title: 'Builds found on this PC',
@@ -7440,7 +7712,12 @@ export default function App() {
         <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,transparent_5%,#05060d_82%)]" />
       </div>
 
-      <HubTitleBar version={APP_VERSION} onlineCount={onlineLauncherCount} />
+      <HubTitleBar
+        version={APP_VERSION}
+        onlineCount={onlineLauncherCount}
+        onlineLoading={!providerLiveChecked}
+        onlineError={providerLiveError}
+      />
 
       <div className="flex min-h-0 flex-1 gap-3 px-3 pt-3">
         <HubSidebar
@@ -7470,9 +7747,12 @@ export default function App() {
               runningProviderIds={hubRunningProviders}
               closingLauncherKey={hubClosingKey}
               deletingLauncherKey={hubDeletingKey}
+              liveStatusChecked={providerLiveChecked}
+              liveStatusError={providerLiveError}
             />
           ) : view === 'launchers' ? (
             <HubLaunchersView
+              key="all-launchers"
               launchers={launcherCards}
               busyProviderIds={busyHubProviderIds}
               onInstall={(launcher) => void handleHubInstall(launcher)}
@@ -7483,6 +7763,24 @@ export default function App() {
               runningProviderIds={hubRunningProviders}
               closingLauncherKey={hubClosingKey}
               deletingLauncherKey={hubDeletingKey}
+            />
+          ) : view === 'online-launchers' ? (
+            <HubLaunchersView
+              key="online-launchers"
+              onlineOnly
+              launchers={launcherCards}
+              busyProviderIds={busyHubProviderIds}
+              onInstall={(launcher) => void handleHubInstall(launcher)}
+              onOpen={(launcher) => void handleHubOpen(launcher)}
+              onClose={(launcher) => void handleHubClose(launcher)}
+              onDelete={(launcher) => void handleHubDelete(launcher)}
+              onDiscord={(launcher) => void handleHubDiscord(launcher)}
+              runningProviderIds={hubRunningProviders}
+              closingLauncherKey={hubClosingKey}
+              deletingLauncherKey={hubDeletingKey}
+              onBrowseAll={() => setView('launchers')}
+              liveStatusChecked={providerLiveChecked}
+              liveStatusError={providerLiveError}
             />
           ) : view === 'downloads' ? (
             <HubDownloadsView
@@ -7510,6 +7808,8 @@ export default function App() {
               runningProviderIds={hubRunningProviders}
               closingLauncherKey={hubClosingKey}
               deletingLauncherKey={hubDeletingKey}
+              liveStatusChecked={providerLiveChecked}
+              liveStatusError={providerLiveError}
             />
           ) : view === 'community' ? (
             <HubCommunityView
@@ -7522,6 +7822,8 @@ export default function App() {
               runningProviderIds={hubRunningProviders}
               closingLauncherKey={hubClosingKey}
               deletingLauncherKey={hubDeletingKey}
+              liveStatusChecked={providerLiveChecked}
+              liveStatusError={providerLiveError}
             />
           ) : view === 'settings' ? (
             <div className="h-full min-h-0 overflow-y-auto pr-1">
