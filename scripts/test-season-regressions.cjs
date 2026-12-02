@@ -2624,6 +2624,105 @@ function testLauncherSignInReveal() {
   )
 }
 
+function testLauncherCatalogExpansion() {
+  const catalog = new Map(providerCatalog().map((provider) => [provider.id, provider]))
+  const additions = [
+    ['crystal', 'Project Flipped', 'ch3-s1'],
+    ['meteor', 'Project Meteor', 'ch1-s3'],
+    ['fortmp', 'FortMP', 'ch1-s7'],
+    ['butterfly', 'Butterfly Launcher', 'ch1-s3'],
+    ['carbon', 'Project Carbon', 'ch4-s1'],
+    ['erbium', 'Erbium', 'ch1-s3'],
+    ['nocturno', 'Project Nocturno', 'ch1-s1'],
+    ['reboot-community', 'Project Reboot', 'ch1-s1'],
+  ]
+  for (const [id, name, seasonId] of additions) {
+    const provider = catalog.get(id)
+    assert.ok(provider, `${id} must be in the launcher catalog`)
+    assert.equal(provider.name, name, `${id} must keep its researched name`)
+    assert.deepEqual(provider.supportedSeasons, [seasonId], `${id} must keep its season`)
+    assert.equal(provider.runtime, undefined, `${id} must not auto-download a runtime`)
+    assert.equal(provider.directLaunch, false, `${id} must not direct-launch`)
+    assert.doesNotMatch(
+      provider.backendUrl,
+      /(?:127\.0\.0\.1|localhost)/i,
+      `${id} must not point at a local server`,
+    )
+  }
+  const discoveryOnly = [
+    'butterfly',
+    'carbon',
+    'erbium',
+    'nocturno',
+    'reboot-community',
+  ]
+  for (const id of discoveryOnly) {
+    const provider = catalog.get(id)
+    assert.equal(provider.launcher, null, `${id} must stay link-only`)
+    assert.equal(provider.discordGate?.statusOnly, true, `${id} must expose a discovery link`)
+  }
+  assert.ok(catalog.get('crystal').launcher, 'Crystal must expose its installed launcher')
+  assert.ok(catalog.get('meteor').launcher, 'Meteor must expose its installed launcher')
+  assert.ok(catalog.get('fortmp').launcher, 'FortMP must expose its installed launcher')
+  assert.equal(catalog.has('echo'), false, 'the malicious Echo installer must stay banned')
+  assert.equal(catalog.has('reboot-official'), false, 'the local-server Reboot route must stay banned')
+}
+
+async function testDiscoveryOnlyStatus() {
+  const requests = []
+  const server = http.createServer((request, response) => {
+    requests.push(request.url)
+    response.writeHead(200, { 'content-type': 'application/json' })
+    response.end(JSON.stringify({ ok: true }))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address()
+  const backendUrl = `http://127.0.0.1:${port}/health`
+  const catalog = providerCatalog()
+  try {
+    for (const id of ['butterfly', 'carbon', 'erbium', 'nocturno', 'reboot-community']) {
+      const provider = catalog.find((entry) => entry.id === id)
+      assert.ok(provider, `${id} must be a real catalog entry`)
+      const status = await probeProviderStatus(provider, {
+        fetchImpl: async () => {
+          requests.push(provider.backendUrl)
+          return new Response('{}', { status: 200, headers: { 'content-type': 'application/json' } })
+        },
+      })
+      assert.equal(status.online, false, `${id} must never become ONLINE from a website probe`)
+      assert.match(status.reason, /discovery only/, `${id} must report a discovery-only reason`)
+    }
+    assert.equal(requests.length, 0, 'discovery-only links must not be probed at all')
+
+    const runtimeStatus = await probeProviderStatus({
+      id: 'runtime-check',
+      mode: 'external',
+      launchKind: 'official',
+      runtime: { kind: 'exe', label: 'Runtime check' },
+      backendUrl,
+    })
+    assert.equal(runtimeStatus.online, true, 'real runtimes must still get a live probe')
+    assert.equal(requests.length, 1, 'a real runtime must reach its health endpoint')
+    assert.match(
+      read('src/lib/launcherHub.ts'),
+      /live\?\.online === true[\s\S]{0,180}provider\.runtime[\s\S]{0,120}provider\.mode === 'global_live'/,
+      'the card status must require a real launch capability before ONLINE',
+    )
+    assert.match(
+      read('src/lib/launcherHub.ts'),
+      /provider\.mode === 'global_live'/,
+      'hosted providers must remain a live-capable route',
+    )
+    assert.match(
+      read('src/lib/launcherHub.ts'),
+      /left\.season\.chapter - right\.season\.chapter[\s\S]{0,180}left\.season\.season - right\.season\.season/,
+      'the hub must stay in chronological season order',
+    )
+  } finally {
+    await new Promise((resolve) => server.close(resolve))
+  }
+}
+
 function testCompanionDownloadHandoff() {
   // Every online-only (external) season must expose a launcher VAULTED can
   // install or discover. A runtime provider gets the verified official
@@ -2634,6 +2733,10 @@ function testCompanionDownloadHandoff() {
   )
   assert.ok(external.length >= 10, 'the online-only launcher seasons must stay wired')
   for (const provider of external) {
+    // Discovery-only projects (Butterfly, Reboot, Carbon, Erbium, Nocturno)
+    // deliberately have no launcher metadata, so VAULTED cannot install or
+    // start them. Their Discord link is the only handoff.
+    if (provider.discordGate?.statusOnly === true && !provider.launcher) continue
     assert.ok(
       providerRuntimeMetadata(provider.id) || provider.launcher,
       `${provider.id} must keep a launcher path for the download handoff`,
@@ -3676,6 +3779,8 @@ function testCompanionPlayWiring() {
     (provider) => provider.mode === 'external' || provider.external === true,
   )
   for (const provider of external) {
+    // Discovery-only projects are intentionally not launched through Play.
+    if (provider.discordGate?.statusOnly === true && !provider.launcher) continue
     assert.ok(
       provider.directLaunch === true ||
         providerRuntimeMetadata(provider.id) ||
@@ -3772,6 +3877,8 @@ async function run() {
   testBuildDownloadOwnership()
   testInstallSeasonRequiresExplicitClick()
       testCompanionDownloadHandoff()
+    testLauncherCatalogExpansion()
+    await testDiscoveryOnlyStatus()
     testLauncherLibraryDetection()
     testPlainBuildScanRequiresClient()
     testCommunityJunctionRepairsItself()

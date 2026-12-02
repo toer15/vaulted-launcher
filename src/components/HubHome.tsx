@@ -26,7 +26,7 @@ import type { HubLauncher } from '../lib/launcherHub'
 import { filterHubLaunchers, HUB_FILTERS, type HubFilter } from '../lib/hubFilters'
 import type { HubView } from '../lib/hubView'
 
-type Sort = 'featured' | 'name' | 'season'
+type Sort = 'chronological' | 'name' | 'season'
 
 interface HubHomeProps {
   launchers: HubLauncher[]
@@ -64,7 +64,7 @@ export function HubHome({
 }: HubHomeProps) {
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<HubFilter>('all')
-  const [sort, setSort] = useState<Sort>('featured')
+  const [sort, setSort] = useState<Sort>('chronological')
 
   const filtered = useMemo(
     () => filterHubLaunchers(launchers, filter, query),
@@ -72,7 +72,7 @@ export function HubHome({
   )
 
   const sorted = useMemo(() => {
-    if (sort === 'featured') return filtered
+    if (sort === 'chronological') return filtered
     return [...filtered].sort((left, right) => {
       if (sort === 'name') return left.name.localeCompare(right.name)
       return (
@@ -82,7 +82,7 @@ export function HubHome({
       )
     })
   }, [filtered, sort])
-  const featured = sorted.slice(0, 6)
+  const homeCards = sorted.slice(0, 6)
   const installed = launchers.filter((launcher) => launcher.installed)
   const current = launchers.filter((launcher) => launcher.progress)
   const livePlayers = launchers.reduce(
@@ -90,7 +90,7 @@ export function HubHome({
     0,
   )
   const onlineLaunchers = launchers.filter((launcher) => launcher.status === 'ONLINE').length
-  const verifiedCommunities = launchers.filter((launcher) => launcher.importable).length
+  const communityRoutes = launchers.filter((launcher) => Boolean(launcher.discordUrl)).length
   const busy = (launcher: HubLauncher) =>
     busyProviderIds.has(launcher.primaryProviderId) ||
     (launcher.runtimeProviderId ? busyProviderIds.has(launcher.runtimeProviderId) : false)
@@ -113,7 +113,7 @@ export function HubHome({
           <div className="relative flex min-h-[228px] flex-col items-center justify-center px-6 py-7 text-center">
             <div className="mb-1.5 inline-flex items-center gap-2 rounded-full border border-violet-300/20 bg-violet-500/10 px-3 py-1 text-[8.5px] font-bold uppercase tracking-[0.18em] text-violet-100/80 backdrop-blur">
               <Sparkles className="h-3 w-3 text-violet-300" />
-              Verified launchers · one vault
+              OG &amp; modern launchers · one vault
             </div>
             <h1
               className="font-display text-[46px] font-black italic leading-none tracking-[0.02em] text-white drop-shadow-[0_5px_24px_rgba(0,0,0,0.8)] 2xl:text-[54px]"
@@ -131,7 +131,7 @@ export function HubHome({
               The Fortnite Launcher Hub
             </p>
             <p className="mt-3 max-w-[500px] text-[11.5px] leading-relaxed text-mist/78">
-              Discover, safely download, and open every verified OG &amp; modern Fortnite launcher in one place.
+              Discover, safely download, and open OG &amp; modern Fortnite launchers in one place.
             </p>
             <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
               <button
@@ -197,7 +197,7 @@ export function HubHome({
             <div className="flex items-center gap-2">
               <span className="h-4 w-1 rounded-full bg-gradient-to-b from-cyan-300 to-violet-500 shadow-[0_0_10px_rgba(34,211,238,0.65)]" />
               <h2 className="font-display text-[15px] font-semibold tracking-tight text-white">
-                Featured Launchers
+                Chronological Launchers
               </h2>
               <span className="rounded-full border border-white/[0.07] bg-white/[0.035] px-2 py-0.5 font-mono text-[8.5px] text-fog/55">
                 {filtered.length}
@@ -205,23 +205,23 @@ export function HubHome({
             </div>
             <label className="hidden items-center gap-2 text-[9px] font-medium text-fog/45 sm:flex">
               <Flame className="h-3 w-3 text-amber-300/80" />
-              <span className="hidden lg:inline">Popular · Verified</span>
+              <span className="hidden lg:inline">Oldest season first</span>
               <select
                 value={sort}
                 onChange={(event) => setSort(event.target.value as Sort)}
                 aria-label="Sort launchers"
                 className="rounded-md border border-white/[0.07] bg-[#0b0e17] px-1.5 py-1 text-[9px] font-semibold text-fog/65 outline-none transition-colors hover:border-violet-400/30 focus:border-violet-400/50"
               >
-                <option value="featured">Featured</option>
+                <option value="chronological">Chronological</option>
                 <option value="name">Name</option>
                 <option value="season">Season</option>
               </select>
             </label>
           </div>
 
-          {featured.length > 0 ? (
+          {homeCards.length > 0 ? (
             <div className="mt-3 grid grid-cols-2 gap-2.5 sm:grid-cols-3 xl:grid-cols-6">
-              {featured.map((launcher) => (
+              {homeCards.map((launcher) => (
                 <LauncherCard
                   key={launcher.key}
                   launcher={launcher}
@@ -288,7 +288,7 @@ export function HubHome({
                     Your library is ready for its first launcher
                   </span>
                   <span className="mt-1 block text-[9.5px] leading-snug text-fog/55">
-                    Install a verified launcher and it will appear here for one-click launches.
+                    Install a launcher and it will appear here for one-click launches.
                   </span>
                 </span>
                 <ArrowRight className="h-3.5 w-3.5 shrink-0 text-violet-200/70" />
@@ -412,7 +412,7 @@ export function HubHome({
                 <p className="text-[12px] font-bold text-white">Discord</p>
                 <p className="flex items-center gap-1 text-[8.5px] font-medium text-emerald-300">
                   <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 shadow-[0_0_6px_rgba(52,211,153,0.9)]" />
-                  {verifiedCommunities} verified hubs
+                  {communityRoutes} Discord routes
                 </p>
               </div>
             </div>
@@ -427,7 +427,7 @@ export function HubHome({
             </span>
           </p>
           <p className="mt-1.5 text-[9.5px] text-fog/55">
-            {onlineLaunchers} verified launcher routes checked live
+            {onlineLaunchers} launcher routes checked live
           </p>
           <div className="mt-3 h-1 overflow-hidden rounded-full bg-white/[0.07]">
             <div className="h-full w-[72%] rounded-full bg-gradient-to-r from-[#5865F2] to-cyan-300" />
@@ -441,11 +441,11 @@ export function HubHome({
             </span>
             <div>
               <p className="text-[11.5px] font-bold text-white">Launcher Communities</p>
-              <p className="text-[8.5px] text-fog/50">Verified Discord hubs</p>
+              <p className="text-[8.5px] text-fog/50">Community Discord hubs</p>
             </div>
           </div>
           <p className="mt-2.5 text-[9.5px] leading-relaxed text-fog/60">
-            Open a verified project's Discord for launcher updates, support, setup help, and
+            Open a project's Discord for launcher updates, support, setup help, and
             community guides.
           </p>
           <button
@@ -454,7 +454,7 @@ export function HubHome({
             className="mt-3 flex w-full items-center justify-center gap-1.5 rounded-lg bg-[#5865F2] px-3 py-2 text-[10px] font-bold text-white shadow-[0_8px_20px_-10px_rgba(88,101,242,0.9)] transition-all hover:brightness-110"
           >
             <MessageCircle className="h-3.5 w-3.5" />
-            Browse Verified Discords
+            Browse Launcher Discords
           </button>
         </div>
 
@@ -492,9 +492,7 @@ export function HubHome({
                   <span className="block text-[8px] text-fog/40">
                     {launcher.runtime?.version
                       ? `Launcher ${launcher.runtime.version}`
-                      : launcher.importable
-                        ? 'Verified Discord hub'
-                        : 'Verified launcher route'}
+                      : launcher.routeLabel}
                   </span>
                 </span>
                 <span
@@ -535,7 +533,7 @@ export function HubHome({
         <div className="rounded-[20px] border border-white/[0.06] bg-[#0e1120]/60 p-3 text-[8.5px] leading-relaxed text-fog/40">
           <p className="flex items-center gap-1.5">
             <Wifi className="h-3 w-3 text-cyan-300/60" />
-            Only verified hosted launchers. Zero local servers.
+            Verified routes and community links. Zero local servers.
           </p>
           <p className="mt-1.5 flex items-center gap-1.5">
             <Download className="h-3 w-3 text-violet-300/60" />

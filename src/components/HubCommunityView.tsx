@@ -37,7 +37,7 @@ export function HubCommunityView({
   closingLauncherKey,
   deletingLauncherKey,
 }: HubCommunityViewProps) {
-  const communities = launchers.filter((launcher) => launcher.importable)
+  const communities = launchers.filter((launcher) => Boolean(launcher.discordUrl))
   const online = launchers.filter((launcher) => launcher.status === 'ONLINE')
   const players = launchers.reduce(
     (total, launcher) => total + (launcher.live?.players ?? launcher.live?.communityPlayers ?? 0),
@@ -51,7 +51,7 @@ export function HubCommunityView({
           <p className="text-[8.5px] font-bold uppercase tracking-[0.22em] text-[#b8c0ff]/65">Fortnite communities</p>
           <h1 className="mt-1 font-display text-[28px] font-bold tracking-tight text-white">Community Hub</h1>
           <p className="mt-1 text-[11px] text-fog/55">
-            Verified Discord homes, live launcher routes, and everything happening across the vault.
+            Discord homes, launcher routes, and everything happening across the vault.
           </p>
         </div>
         <button
@@ -75,7 +75,7 @@ export function HubCommunityView({
                 <p className="text-[15px] font-bold text-white">VAULTED Community Network</p>
                 <p className="mt-0.5 text-[10px] leading-relaxed text-mist/60">
                   Discord support, launcher setup, release notes and community matchmaking across{' '}
-                  {communities.length} verified projects.
+                  {communities.length} community routes.
                 </p>
               </div>
               <div className="flex gap-5 border-l border-white/10 pl-5">
@@ -100,12 +100,12 @@ export function HubCommunityView({
           <div className="mt-4 flex items-center justify-between">
             <div className="flex items-center gap-2">
               <span className="h-4 w-1 rounded-full bg-gradient-to-b from-cyan-300 to-violet-500" />
-              <h2 className="font-display text-[15px] font-semibold text-white">Verified Communities</h2>
+              <h2 className="font-display text-[15px] font-semibold text-white">Launcher Communities</h2>
               <span className="rounded-full border border-white/[0.07] bg-white/[0.035] px-2 py-0.5 font-mono text-[8.5px] text-fog/55">
                 {communities.length}
               </span>
             </div>
-            <span className="text-[9px] text-fog/35">Invite checked · active routes</span>
+            <span className="text-[9px] text-fog/35">Community links · join for access</span>
           </div>
 
           <div className="mt-3 grid grid-cols-2 gap-2.5 pb-5">
@@ -215,7 +215,7 @@ export function HubCommunityView({
               </span>
               <div>
                 <p className="text-[11px] font-bold text-white">Launcher Feed</p>
-                <p className="text-[8px] text-fog/45">Live routes · current builds</p>
+                <p className="text-[8px] text-fog/45">Routes · current builds</p>
               </div>
             </div>
             <div className="mt-3 space-y-3">
@@ -243,7 +243,7 @@ export function HubCommunityView({
                         ? `Launcher ${launcher.runtime.version} verified`
                         : launcher.importable
                           ? 'Community route verified'
-                          : 'Launcher route verified'}
+                          : launcher.routeLabel}
                     </span>
                   </span>
                 </button>
@@ -269,7 +269,7 @@ export function HubCommunityView({
                 <CheckCircle2 className="h-3 w-3" /> Defender scan before install
               </li>
               <li className="flex items-center gap-1.5">
-                <CheckCircle2 className="h-3 w-3" /> Verified invite gates
+                <CheckCircle2 className="h-3 w-3" /> Verified invite gates where available
               </li>
             </ul>
           </div>

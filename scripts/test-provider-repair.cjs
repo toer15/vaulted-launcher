@@ -37,6 +37,8 @@ const externalProviderIds = [
   'rewind-official', 'omen-official', 'vynx-official',
   'chapter-og', 'evo', 'venom', 'vex-official', 'era-season-1',
   'reboot-official', 'neo', 'era-official', 'hestia-official', 'eclipse-official',
+  'crystal', 'meteor', 'fortmp', 'butterfly', 'carbon', 'erbium', 'nocturno',
+  'reboot-community',
 ]
 const dllProviderIds = [...localProviderIds, ...globalProviderIds]
 const bannedProviderIds = new Set(['reboot', 'reboot-official', 'echo'])

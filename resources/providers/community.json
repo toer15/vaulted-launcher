@@ -200,9 +200,9 @@
           "url": "https://ezfn.dev/"
         },
         "Project Reboot": {
-          "id": "reboot",
+          "id": "reboot-community",
           "label": "Reboot",
-          "url": "https://rebootmp.com/"
+          "url": "https://rebootfn.org/"
         },
         "Project Eon": {
           "id": "eon",
@@ -233,6 +233,31 @@
           "id": "erbium",
           "label": "Erbium",
           "url": "https://github.com/plooshi/Erbium"
+        },
+        "FortMP": {
+          "id": "fortmp",
+          "label": "FortMP",
+          "url": "https://fortmp.dev/"
+        },
+        "Project Meteor": {
+          "id": "meteor",
+          "label": "Meteor",
+          "url": "https://discord.gg/nVGfq8gJfv"
+        },
+        "Butterfly Launcher": {
+          "id": "butterfly",
+          "label": "Butterfly",
+          "url": "https://github.com/RealProHenis/ButterflyLauncher"
+        },
+        "Project Carbon": {
+          "id": "carbon",
+          "label": "Carbon",
+          "url": "https://builds.cbn.lol/"
+        },
+        "Project Nocturno": {
+          "id": "nocturno",
+          "label": "Nocturno",
+          "url": "https://discord.gg/MQVyqqKgrb"
         }
       }
     }

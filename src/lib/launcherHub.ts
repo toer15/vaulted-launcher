@@ -9,7 +9,7 @@ import type {
 } from '../types'
 import type { ProviderLauncherDetection, ProviderRuntimeProgress } from './launch'
 
-export type HubLauncherStatus = 'ONLINE' | 'DISCORD' | 'VERIFIED'
+export type HubLauncherStatus = 'ONLINE' | 'DISCORD' | 'VERIFIED' | 'COMMUNITY'
 
 type RuntimeMetadata = NonNullable<GlobalBackend['runtime']> & {
   version?: string
@@ -41,7 +41,9 @@ export interface HubLauncher {
   season: SeasonInfo
   seasonTag: string
   supportLine: string
+  routeLabel: string
   status: HubLauncherStatus
+  safetyLabel: 'Safety Verified' | 'Community Launcher' | 'Community Project'
   installed: boolean
   progress: ProviderRuntimeProgress | null
   discordUrl: string | null
@@ -54,7 +56,7 @@ export interface HubLauncher {
   glyph: string
 }
 
-/** A deliberately curated order: the same six projects that lead the hub. */
+/** Tie-breaker for cards that share a season; the hub itself is chronological. */
 const GROUP_ORDER = [
   'era',
   'omen-official',
@@ -112,6 +114,14 @@ const GROUP_ALIASES: Record<string, string> = {
   venom: 'venom',
   slurp: 'slurp',
   arena: 'arena',
+  crystal: 'crystal',
+  meteor: 'meteor',
+  fortmp: 'fortmp',
+  butterfly: 'butterfly',
+  carbon: 'carbon',
+  erbium: 'erbium',
+  nocturno: 'nocturno',
+  'reboot-community': 'reboot-community',
 }
 
 const TAGLINES: Record<string, string> = {
@@ -139,6 +149,14 @@ const TAGLINES: Record<string, string> = {
   venom: 'A Discord community keeping Chapter 4 Season 4 alive.',
   slurp: 'A classic Chapter 2 Season 2 community hub.',
   arena: 'A competitive OG community launcher.',
+  crystal: "The Flipped island returns on Crystal's Chapter 3 Season 1 server.",
+  meteor: 'A compact UE5 remake of the original Season 3 island.',
+  fortmp: 'OG Fortnite fights with a rotating build and anti-cheat.',
+  butterfly: 'Portable community launcher for 100+ old Fortnite builds.',
+  carbon: 'A community build library and launcher for Chapter 4 and beyond.',
+  erbium: 'Open-source universal server tools for classic Fortnite builds.',
+  nocturno: 'Preserving the earliest Save the World versions.',
+  'reboot-community': 'Local-lobby project; VAULTED links its community but never starts its local backend.',
 }
 
 // Curated support badges match the verified hosted route shown by each
@@ -153,6 +171,14 @@ const SUPPORT_LINES: Record<string, string> = {
   hydro: 'Supports: Ch2 S5 · v15.50',
   ezfn: 'Supports: Ch2 S2 · v12.41',
   stellar: 'Supports: Ch2 S2 · v12.41',
+  crystal: 'Supports: Ch3 S1 · v19.01',
+  meteor: 'Supports: Ch1 S3 · UE5',
+  fortmp: 'Supports: Ch1 S7 · rotating',
+  butterfly: 'Community build picker · Ch1 S3+',
+  carbon: 'Community builds · Ch4 S1+',
+  erbium: 'Universal server · Ch1 S3–Ch5',
+  nocturno: 'Save the World · v1.8',
+  'reboot-community': 'All chapters · local lobbies only',
 }
 
 const DISPLAY_NAMES: Record<string, string> = {
@@ -180,6 +206,14 @@ const DISPLAY_NAMES: Record<string, string> = {
   venom: 'Project Venom',
   slurp: 'Project Slurp',
   arena: 'Project Arena',
+  crystal: 'Project Flipped',
+  meteor: 'Project Meteor',
+  fortmp: 'FortMP',
+  butterfly: 'Butterfly Launcher',
+  carbon: 'Project Carbon',
+  erbium: 'Erbium',
+  nocturno: 'Project Nocturno',
+  'reboot-community': 'Project Reboot',
 }
 
 const CARD_ACCENTS: Record<string, Accent> = {
@@ -207,6 +241,14 @@ const CARD_ACCENTS: Record<string, Accent> = {
   venom: { from: '#e879f9', to: '#7c3aed', glow: '#e879f9' },
   slurp: { from: '#38bdf8', to: '#6366f1', glow: '#38bdf8' },
   arena: { from: '#f59e0b', to: '#b91c1c', glow: '#f59e0b' },
+  crystal: { from: '#c084fc', to: '#7e22ce', glow: '#c084fc' },
+  meteor: { from: '#fb923c', to: '#7c2d12', glow: '#fb923c' },
+  fortmp: { from: '#fbbf24', to: '#b45309', glow: '#fbbf24' },
+  butterfly: { from: '#f472b6', to: '#7e22ce', glow: '#f472b6' },
+  carbon: { from: '#94a3b8', to: '#334155', glow: '#94a3b8' },
+  erbium: { from: '#34d399', to: '#065f46', glow: '#34d399' },
+  nocturno: { from: '#a78bfa', to: '#1e1b4b', glow: '#a78bfa' },
+  'reboot-community': { from: '#60a5fa', to: '#1e3a8a', glow: '#60a5fa' },
 }
 
 function groupFor(provider: GlobalBackend): string {
@@ -260,9 +302,15 @@ function statusFor(
   provider: GlobalBackend,
   live: ProviderLiveStatus | null = provider.live ?? null,
 ): HubLauncherStatus {
-  if (live?.online === true) return 'ONLINE'
+  if (
+    live?.online === true &&
+    (provider.runtime || provider.directLaunch === true || provider.mode === 'global_live')
+  ) {
+    return 'ONLINE'
+  }
   if (provider.launchKind === 'discord' || provider.directLaunch === true) return 'DISCORD'
-  return 'VERIFIED'
+  if (provider.runtime || provider.launcher || provider.mode === 'global_live') return 'VERIFIED'
+  return 'COMMUNITY'
 }
 
 /**
@@ -325,6 +373,10 @@ export function buildLauncherCards(
     const live =
       members.map((provider) => provider.live).find((entry): entry is ProviderLiveStatus => Boolean(entry)) ??
       null
+    const hasRuntime = members.some((provider) => Boolean(runtimeOf(provider)))
+    const hasHosted = members.some((provider) => provider.mode === 'global_live')
+    const liveCapable =
+      hasRuntime || hasHosted || members.some((provider) => provider.directLaunch === true)
     const runtimeMetadata = runtimeProvider ? runtimeOf(runtimeProvider) : undefined
     const runtime = runtimeMetadata
       ? {
@@ -363,7 +415,18 @@ export function buildLauncherCards(
         (seasonIds.length > 0
           ? `Supports: ${seasonTag(season, seasonBuild)}${siblings > 0 ? ` · +${siblings}` : ''}`
           : 'Verified launcher'),
-      status: statusFor(primary, live),
+      routeLabel:
+        hasRuntime || hasHosted
+          ? 'Hosted launcher route'
+          : members.some((provider) => Boolean(provider.launcher))
+            ? 'Community launcher · detected after install'
+            : 'Community project · link only',
+      status: statusFor(primary, liveCapable ? live : null),
+      safetyLabel: hasRuntime || hasHosted
+        ? 'Safety Verified'
+        : members.some((provider) => Boolean(provider.launcher))
+          ? 'Community Launcher'
+          : 'Community Project',
       installed: installedNow,
       progress: downloadProgress,
       discordUrl,
@@ -371,7 +434,7 @@ export function buildLauncherCards(
       website: primary.website ?? null,
       runtime,
       launcherLabel,
-      live,
+      live: liveCapable ? live : null,
       accent: CARD_ACCENTS[key] ?? season.accent,
       glyph: displayName
         .replace(/^Project\s+/i, '')
@@ -382,9 +445,15 @@ export function buildLauncherCards(
 
   const order = new Map(GROUP_ORDER.map((id, index) => [id, index]))
   return cards.sort((left, right) => {
-    const leftIndex = order.get(left.key) ?? Number.MAX_SAFE_INTEGER
-    const rightIndex = order.get(right.key) ?? Number.MAX_SAFE_INTEGER
-    return leftIndex - rightIndex || left.name.localeCompare(right.name)
+    // The hub is ordered by the season each launcher represents, oldest first.
+    // The curated order only breaks a tie between two projects on one season.
+    return (
+      left.season.chapter - right.season.chapter ||
+      left.season.season - right.season.season ||
+      (order.get(left.key) ?? Number.MAX_SAFE_INTEGER) -
+        (order.get(right.key) ?? Number.MAX_SAFE_INTEGER) ||
+      left.name.localeCompare(right.name)
+    )
   })
 }
 
@@ -400,7 +469,7 @@ export function launcherFilterMatch(
   if (filter === 'direct') {
     return Boolean(launcher.runtime?.downloadUrl || launcher.runtime?.versionUrl)
   }
-  if (filter === 'discord') return launcher.importable
+  if (filter === 'discord') return Boolean(launcher.discordUrl)
   if (filter === 'og') return launcher.season.chapter === 1
   if (filter === 'chapter2') return launcher.season.chapter === 2
   if (filter === 'modern') return launcher.season.chapter >= 3

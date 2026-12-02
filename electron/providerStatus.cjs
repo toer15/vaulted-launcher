@@ -219,10 +219,15 @@ async function probeProviderStatus(provider, options = {}) {
   // Discord-only community without a launcher stays UNAVAILABLE instead of
   // pretending its invite proves a live server.
   const configuredStatus = safeHttpUrl(provider?.statusUrl || provider?.backendUrl)
-  const discordOnly =
+  // A project with no installable runtime and no direct-connect route is a
+  // discovery link, not a live server. Its website, GitHub repo or CDN must
+  // never be mistaken for game-server health just because it answers HTTP 200.
+  const discoveryOnly =
     provider?.mode === 'external' &&
     !hasCompanionLauncher(provider) &&
-    (!configuredStatus || isDiscordHost(configuredStatus) || provider?.launchKind === 'discord')
+    (provider?.launchKind === 'discord' ||
+      provider?.directLaunch !== true ||
+      isDiscordHost(configuredStatus))
   // A project that ships its own launcher does not have to publish an
   // unauthenticated JSON health endpoint. Its official site/CDN staying up is a
   // real liveness signal for the launcher the player is about to open, so fall
@@ -231,7 +236,7 @@ async function probeProviderStatus(provider, options = {}) {
     provider?.mode === 'external' && hasCompanionLauncher(provider)
       ? safeHttpUrl(provider?.website || provider?.launchUrl)
       : null
-  const url = discordOnly
+  const url = discoveryOnly
     ? null
     : configuredStatus ||
       (launcherSite && !isDiscordHost(launcherSite) ? launcherSite : null)
@@ -242,8 +247,8 @@ async function probeProviderStatus(provider, options = {}) {
       online: false,
       servers: 0,
       serverData: false,
-      reason: discordOnly
-        ? 'This community exposes only a Discord/website gate; no live game-server endpoint and no companion launcher were verified.'
+      reason: discoveryOnly
+        ? 'This project is discovery only (a Discord/website gate); no installable runtime or live game-server endpoint was verified.'
         : 'No health endpoint is configured.',
       checkedAt,
     }

@@ -3830,7 +3830,9 @@ export default function App() {
         pushToast({
           tone: 'error',
           title: 'No official installer for this launcher',
-          description: 'Use its verified Discord community to install it, then VAULTED will detect it.',
+          description: launcher.launcherProviderId
+            ? 'Use its community Discord to install the launcher, then VAULTED will detect it.'
+            : 'Use its community Discord for download, setup, and support.',
         })
         return
       }
@@ -4089,7 +4091,9 @@ export default function App() {
         pushToast({
           tone: 'info',
           title: `${launcher.name} Discord opened`,
-          description: 'Verified community invite. Download and setup help are there.',
+          description: launcher.importable
+            ? 'Verified community invite. Download and setup help are there.'
+            : 'Community invite. Download and setup help are there.',
         })
       } catch (error) {
         pushToast({

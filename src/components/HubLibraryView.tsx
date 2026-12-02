@@ -42,7 +42,7 @@ export function HubLibraryView({
         </div>
         <div className="flex items-center gap-2 rounded-xl border border-emerald-400/15 bg-emerald-400/[0.04] px-3 py-2 text-[9.5px] text-emerald-200/65">
           <ShieldCheck className="h-3.5 w-3.5" />
-          {installed.length} verified on this PC
+          {installed.length} installed on this PC
         </div>
       </div>
 
@@ -53,7 +53,7 @@ export function HubLibraryView({
           </span>
           <p className="mt-4 font-display text-[19px] font-semibold text-white">Your vault is empty</p>
           <p className="mx-auto mt-2 max-w-sm text-[11.5px] leading-relaxed text-fog/55">
-            Download a verified launcher or let VAULTED detect an existing one. Installed launchers show up here
+            Download a launcher or let VAULTED detect an existing one. Installed launchers show up here
             automatically.
           </p>
           <button

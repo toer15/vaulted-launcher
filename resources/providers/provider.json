@@ -429,6 +429,277 @@
       }
     },
     {
+      "id": "crystal",
+      "name": "Project Flipped",
+      "label": "Flipped",
+      "mode": "external",
+      "launchKind": "discord",
+      "backendUrl": "https://polarfn.dev/",
+      "website": "https://polarfn.dev/",
+      "launchUrl": "https://polarfn.dev/",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "population": {
+        "kind": "discord",
+        "invite": "crystalfn",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/crystalfn",
+        "guildId": "960347722555203605",
+        "label": "Crystal Discord"
+      },
+      "communityVerified": true,
+      "seasons": [
+        "ch3-s1"
+      ],
+      "launcher": {
+        "label": "Crystal Launcher",
+        "installedExecutables": [
+          "%LOCALAPPDATA%/Programs/Crystal Launcher/Crystal Launcher.exe",
+          "%LOCALAPPDATA%/Programs/Crystal/Crystal Launcher.exe",
+          "%LOCALAPPDATA%/Crystal Launcher/Crystal Launcher.exe",
+          "%PROGRAMFILES%/Crystal Launcher/Crystal Launcher.exe"
+        ],
+        "executableNames": [
+          "Crystal Launcher.exe",
+          "CrystalLauncher.exe",
+          "Crystal.exe"
+        ],
+        "installRoots": [
+          "%LOCALAPPDATA%/Programs",
+          "%LOCALAPPDATA%",
+          "%PROGRAMFILES%"
+        ],
+        "processName": "Crystal Launcher.exe"
+      }
+    },
+    {
+      "id": "meteor",
+      "name": "Project Meteor",
+      "label": "Meteor",
+      "mode": "external",
+      "launchKind": "discord",
+      "backendUrl": "https://github.com/",
+      "website": "https://discord.gg/nVGfq8gJfv",
+      "launchUrl": "https://discord.gg/nVGfq8gJfv",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "population": {
+        "kind": "discord",
+        "invite": "nVGfq8gJfv",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/nVGfq8gJfv",
+        "guildId": "947887912438100018",
+        "label": "Meteor Discord"
+      },
+      "communityVerified": true,
+      "seasons": [
+        "ch1-s3"
+      ],
+      "launcher": {
+        "label": "Meteor Launcher",
+        "installedExecutables": [
+          "%LOCALAPPDATA%/Programs/Meteor/Meteor Launcher.exe",
+          "%LOCALAPPDATA%/Programs/Meteor Launcher/Meteor Launcher.exe",
+          "%LOCALAPPDATA%/Meteor/Meteor Launcher.exe",
+          "%PROGRAMFILES%/Meteor/Meteor Launcher.exe"
+        ],
+        "executableNames": [
+          "Meteor Launcher.exe",
+          "Meteor.exe"
+        ],
+        "installRoots": [
+          "%LOCALAPPDATA%/Programs",
+          "%LOCALAPPDATA%",
+          "%PROGRAMFILES%"
+        ],
+        "processName": "Meteor Launcher.exe"
+      }
+    },
+    {
+      "id": "fortmp",
+      "name": "FortMP",
+      "label": "FortMP",
+      "mode": "external",
+      "launchKind": "discord",
+      "backendUrl": "https://fortmp.dev/",
+      "website": "https://fortmp.dev/",
+      "launchUrl": "https://discord.gg/ogfn",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "population": {
+        "kind": "discord",
+        "invite": "ogfn",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/ogfn",
+        "guildId": "1563667005075230790",
+        "label": "FortMP Discord"
+      },
+      "seasons": [
+        "ch1-s7"
+      ],
+      "launcher": {
+        "label": "FortMP Launcher",
+        "installedExecutables": [
+          "%LOCALAPPDATA%/Programs/FortMP/FortMP.exe",
+          "%LOCALAPPDATA%/FortMP/FortMP.exe",
+          "%PROGRAMFILES%/FortMP/FortMP.exe"
+        ],
+        "executableNames": [
+          "FortMP.exe",
+          "FortMP Launcher.exe"
+        ],
+        "installRoots": [
+          "%LOCALAPPDATA%/Programs",
+          "%LOCALAPPDATA%",
+          "%PROGRAMFILES%"
+        ],
+        "processName": "FortMP.exe"
+      }
+    },
+    {
+      "id": "butterfly",
+      "name": "Butterfly Launcher",
+      "label": "Butterfly",
+      "mode": "external",
+      "launchKind": "official",
+      "backendUrl": "https://github.com/",
+      "website": "https://github.com/RealProHenis/ButterflyLauncher",
+      "launchUrl": "https://github.com/RealProHenis/ButterflyLauncher",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "population": {
+        "kind": "discord",
+        "invite": "prohenis",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/prohenis",
+        "guildId": "243932738942533633",
+        "label": "ProHenis Community",
+        "statusOnly": true
+      },
+      "seasons": [
+        "ch1-s3"
+      ]
+    },
+    {
+      "id": "carbon",
+      "name": "Project Carbon",
+      "label": "Carbon",
+      "mode": "external",
+      "launchKind": "official",
+      "backendUrl": "https://builds.cbn.lol/",
+      "website": "https://builds.cbn.lol/",
+      "launchUrl": "https://discord.gg/VbQdXyfdQu",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "population": {
+        "kind": "discord",
+        "invite": "VbQdXyfdQu",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/VbQdXyfdQu",
+        "guildId": "897532507048796210",
+        "label": "Carbon Discord",
+        "statusOnly": true
+      },
+      "seasons": [
+        "ch4-s1"
+      ]
+    },
+    {
+      "id": "erbium",
+      "name": "Erbium",
+      "label": "Erbium",
+      "mode": "external",
+      "launchKind": "official",
+      "backendUrl": "https://github.com/",
+      "website": "https://github.com/plooshi/Erbium",
+      "launchUrl": "https://discord.gg/WxNEGBxfKq",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "population": {
+        "kind": "discord",
+        "invite": "WxNEGBxfKq",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/WxNEGBxfKq",
+        "guildId": "1423748053021622323",
+        "label": "Erbium Discord",
+        "statusOnly": true
+      },
+      "seasons": [
+        "ch1-s3"
+      ]
+    },
+    {
+      "id": "nocturno",
+      "name": "Project Nocturno",
+      "label": "Nocturno",
+      "mode": "external",
+      "launchKind": "official",
+      "backendUrl": "https://discord.com/",
+      "website": "https://discord.gg/MQVyqqKgrb",
+      "launchUrl": "https://discord.gg/MQVyqqKgrb",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "population": {
+        "kind": "discord",
+        "invite": "MQVyqqKgrb",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/MQVyqqKgrb",
+        "guildId": "924525241038958623",
+        "label": "Nocturno Discord",
+        "statusOnly": true
+      },
+      "seasons": [
+        "ch1-s1"
+      ]
+    },
+    {
+      "id": "reboot-community",
+      "name": "Project Reboot",
+      "label": "Reboot",
+      "mode": "external",
+      "launchKind": "official",
+      "backendUrl": "https://rebootfn.org/",
+      "website": "https://rebootfn.org/",
+      "launchUrl": "https://rebootfn.org/",
+      "auth": "none",
+      "external": true,
+      "global": true,
+      "population": {
+        "kind": "discord",
+        "invite": "rebootmp",
+        "label": "Discord"
+      },
+      "discordGate": {
+        "inviteUrl": "https://discord.gg/rebootmp",
+        "label": "Reboot Discord",
+        "statusOnly": true
+      },
+      "seasons": [
+        "ch1-s1"
+      ]
+    },
+    {
       "id": "slurp",
       "name": "Project Slurp",
       "label": "Slurp",

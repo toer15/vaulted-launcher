@@ -109,7 +109,9 @@ export function LauncherCard({
                 ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200 shadow-[0_0_20px_-6px_rgba(52,211,153,0.8)]'
                 : launcher.status === 'DISCORD'
                   ? 'border-[#8894ff]/45 bg-[#5865F2]/20 text-[#cdd2ff]'
-                  : 'border-cyan-400/35 bg-cyan-400/10 text-cyan-100',
+                  : launcher.status === 'COMMUNITY'
+                    ? 'border-amber-400/35 bg-amber-400/10 text-amber-100'
+                    : 'border-cyan-400/35 bg-cyan-400/10 text-cyan-100',
           )}
         >
           <span
@@ -121,6 +123,8 @@ export function LauncherCard({
                   ? 'bg-emerald-400 shadow-[0_0_7px_rgba(52,211,153,0.95)]'
                   : launcher.status === 'DISCORD'
                     ? 'bg-[#8894ff]'
+                  : launcher.status === 'COMMUNITY'
+                    ? 'bg-amber-300'
                     : 'bg-cyan-300',
             )}
           />
@@ -147,9 +151,30 @@ export function LauncherCard({
           <span className="truncate">{launcher.supportLine}</span>
         </div>
 
-        <div className="mt-1.5 flex items-center gap-1 text-[7.5px] font-medium text-emerald-200/65">
-          <ShieldCheck className="h-2.5 w-2.5 text-emerald-300/75" />
-          Safety Verified
+        <div
+          className={cx(
+            'mt-1.5 flex items-center gap-1 text-[7.5px] font-medium',
+            launcher.safetyLabel === 'Safety Verified'
+              ? 'text-emerald-200/65'
+              : 'text-amber-200/75',
+          )}
+          title={
+            launcher.safetyLabel === 'Safety Verified'
+              ? undefined
+              : launcher.safetyLabel === 'Community Launcher'
+                ? 'Community launcher. Install it manually; VAULTED detects and opens it.'
+                : 'Community project linked for discovery. VAULTED does not install or launch it.'
+          }
+        >
+          <ShieldCheck
+            className={cx(
+              'h-2.5 w-2.5',
+              launcher.safetyLabel === 'Safety Verified'
+                ? 'text-emerald-300/75'
+                : 'text-amber-300/80',
+            )}
+          />
+          {launcher.safetyLabel}
         </div>
 
         {downloading && progress && (

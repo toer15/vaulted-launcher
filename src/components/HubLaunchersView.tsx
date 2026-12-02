@@ -44,7 +44,7 @@ export function HubLaunchersView({
           <p className="text-[8.5px] font-bold uppercase tracking-[0.22em] text-cyan-200/60">The vault</p>
           <h1 className="mt-1 font-display text-[28px] font-bold tracking-tight text-white">All Launchers</h1>
           <p className="mt-1 text-[11px] text-fog/55">
-            Every verified hosted launcher, one clean place to install and open it.
+            Every installable launcher and community route, one clean place to find it.
           </p>
         </div>
         <div className="flex items-center gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2 text-[9.5px] text-fog/55">
